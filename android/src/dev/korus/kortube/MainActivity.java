@@ -50,13 +50,33 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().setStatusBarColor(Color.parseColor("#0f0f0f"));
-        getWindow().setNavigationBarColor(Color.parseColor("#0f0f0f"));
+        int bg = Color.parseColor("#070709");
+        getWindow().setStatusBarColor(bg);
+        getWindow().setNavigationBarColor(bg);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
 
         rootLayout = new FrameLayout(this);
-        rootLayout.setBackgroundColor(Color.parseColor("#0f0f0f"));
+        rootLayout.setBackgroundColor(bg);
+        rootLayout.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (customVideoView != null) {
+                v.setPadding(0, 0, 0, 0);
+                return insets;
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets sb = insets.getInsets(
+                        android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.ime());
+                v.setPadding(sb.left, sb.top, sb.right, sb.bottom);
+            } else {
+                v.setPadding(
+                        insets.getSystemWindowInsetLeft(),
+                        insets.getSystemWindowInsetTop(),
+                        insets.getSystemWindowInsetRight(),
+                        insets.getSystemWindowInsetBottom());
+            }
+            return insets;
+        });
         setContentView(rootLayout);
+        rootLayout.requestApplyInsets();
 
         byte[] htmlBytes = loadAssetBytes("index.html");
         engine = new KorTubeEngine(getFilesDir(), htmlBytes, true);
@@ -76,7 +96,7 @@ public class MainActivity extends Activity {
 
     private void setupWebView() {
         WebView wv = new WebView(this);
-        wv.setBackgroundColor(Color.parseColor("#0f0f0f"));
+        wv.setBackgroundColor(Color.parseColor("#070709"));
         WebSettings s = wv.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -134,6 +154,7 @@ public class MainActivity extends Activity {
                         View.SYSTEM_UI_FLAG_FULLSCREEN
                                 | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                                 | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+                rootLayout.requestApplyInsets();
             }
 
             @Override
@@ -160,6 +181,7 @@ public class MainActivity extends Activity {
         if (webView != null) webView.setVisibility(View.VISIBLE);
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        rootLayout.requestApplyInsets();
     }
 
     private void registerModernBackCallback() {

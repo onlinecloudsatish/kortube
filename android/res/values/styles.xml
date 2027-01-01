@@ -3,8 +3,8 @@
     <style name="AppTheme" parent="android:Theme.Material">
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowActionBar">false</item>
-        <item name="android:windowBackground">#090b12</item>
-        <item name="android:statusBarColor">#090b12</item>
-        <item name="android:navigationBarColor">#090b12</item>
+        <item name="android:windowBackground">#070709</item>
+        <item name="android:statusBarColor">#070709</item>
+        <item name="android:navigationBarColor">#070709</item>
     </style>
 </resources>

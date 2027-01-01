@@ -126,17 +126,18 @@ def test_web_desktop(repo_dir: str, sample_mp4_src: str) -> None:
             page.click("#btn-menu")
             print("[WEB 2] Collapsible desktop rail toggle verified")
 
-            # 3. Search suggestions popover + Search + Search Filter strip
+            # 3. Search suggestions popover + Search + Search Filter strip + NO unrelated shelves
             page.click("#q-in")
             page.wait_for_selector("#search-pop.open", timeout=5000)
             page.fill("#q-in", "blender open movie")
             page.click("#btn-search")
             page.wait_for_selector("#search-filters", state="visible", timeout=15000)
             page.wait_for_selector("#grid-home .v-card", timeout=20000)
-            page.locator('[data-sfilt="title"]', has_text="All Results")
+            for hidden_shelf in ["#shelf-continue", "#shelf-shorts", "#shelf-archive", "#shelf-local"]:
+                assert not page.is_visible(hidden_shelf), f"Unrelated shelf {hidden_shelf} should stay hidden during search"
             page.locator('[data-sfilt="long"]').click()
             page.locator('[data-sfilt="all"]').click()
-            print("[WEB 3] Search popover, search results, and filter strip verified")
+            print("[WEB 3] Search popover, clean search results (no unrelated shelves), and filter strip verified")
 
             # 4. Context Menu (⋮) & Custom Playlist creation modal
             page.locator("#grid-home .v-menu-btn").first.click()
@@ -152,7 +153,12 @@ def test_web_desktop(repo_dir: str, sample_mp4_src: str) -> None:
             page.click("#btn-pl-close")
             print("[WEB 4] Card ⋮ Context Menu & Custom Playlist modal verified")
 
-            # 5. Shorts 9:16 view + right rail + keyboard ArrowDown + __ktHandleBack
+            # 5. Switch back to All -> Shorts shelf visible -> Shorts 9:16 view + keyboard ArrowDown + __ktHandleBack
+            page.locator('#cat-strip .chip', has_text="All").click()
+            page.wait_for_function(
+                "() => document.querySelector('#home-feed-hdr').textContent === 'Recommended Videos'",
+                timeout=20000,
+            )
             page.wait_for_selector("#grid-shorts-strip .s-card", timeout=20000)
             page.click("#nv-shorts")
             page.wait_for_selector("#view-shorts", state="visible", timeout=10000)
@@ -168,11 +174,6 @@ def test_web_desktop(repo_dir: str, sample_mp4_src: str) -> None:
             print("[WEB 5] Shorts 9:16 player, ArrowDown navigation, and __ktHandleBack verified")
 
             # 6. Watch page + YT.Player + Ambient + Stats + Loop + Theater + Bell + Comment
-            page.locator('#cat-strip .chip', has_text="All").click()
-            page.wait_for_function(
-                "() => document.querySelector('#home-feed-hdr').textContent === 'Recommended Videos'",
-                timeout=20000,
-            )
             page.wait_for_selector("#grid-home .v-card", timeout=20000)
             page.locator("#grid-home .v-card").first.click()
             page.wait_for_selector("#view-watch", state="visible", timeout=10000)
@@ -239,18 +240,21 @@ def test_web_desktop(repo_dir: str, sample_mp4_src: str) -> None:
             )
             print(f"[WEB 6] Watch YT.Player (dur={yt_dur}s), Stats, Chapters, Ambient, Bell, and PQC Comment verified")
 
-            # 7. Live DOM Mini-Player (moves #watch-stage inside #mini-video-slot)
+            # 7. Live Zero-Reload Mini-Player (syncs #watch-stage over #mini-video-slot without DOM reload) + auto-dock on Back
             page.click("#btn-mini")
             page.wait_for_selector("#mini-dock.open", timeout=5000)
-            in_mini = page.evaluate("Boolean(document.querySelector('#mini-video-slot #watch-stage'))")
-            assert in_mini, "Expected live #watch-stage moved inside #mini-video-slot"
+            in_mini = page.evaluate("Boolean(document.querySelector('#watch-stage.stage-mini'))")
+            assert in_mini, "Expected #watch-stage.stage-mini active in Mini-Player"
             page.click("#btn-mini-play")
             page.click("#btn-mini-expand")
             page.wait_for_selector("#view-watch", state="visible", timeout=5000)
-            in_host = page.evaluate("Boolean(document.querySelector('#watch-player-host #watch-stage'))")
-            assert in_host, "Expected #watch-stage restored to #watch-player-host"
+            in_host = page.evaluate("Boolean(!document.querySelector('#watch-stage').classList.contains('stage-mini') && !document.querySelector('#watch-stage').classList.contains('stage-hidden'))")
+            assert in_host, "Expected #watch-stage restored to Watch anchor"
             assert page.evaluate("window.__ktHandleBack()") is True
-            print("[WEB 7] Live Video Mini-Player & Stage Transfer verified")
+            page.wait_for_selector("#mini-dock.open", timeout=5000)
+            page.click("#btn-mini-close")
+            assert not page.is_visible("#mini-dock")
+            print("[WEB 7] Live Zero-Reload Mini-Player & Auto-Dock on Back verified")
 
             # 8. Settings & SHA-256 WAL Verify Modal
             page.click("#btn-hdr-settings")
@@ -410,9 +414,29 @@ public class ApkLiveHarness {
                 page.wait_for_selector("#grid-home .v-card", timeout=25000)
                 mob_nav_vis = page.is_visible(".mob-nav")
                 assert mob_nav_vis, "Mobile bottom nav should be visible at 390x844"
+                assert page.is_visible("#btn-mob-search"), "Mobile search icon should be visible"
+                assert not page.is_visible("#q-in"), "Unexpanded #q-in should be hidden on compact mobile header"
                 overflow = page.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
                 assert not overflow, "Mobile APK UI has horizontal overflow"
-                print("[APK 2] Mobile 390x844 UI loaded bundled APK assets/index.html with bottom nav & 0 overflow")
+                scratch_dir = "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/6e6e6b4d-c4da-4508-93ba-3adee650a4f9/scratch"
+                os.makedirs(scratch_dir, exist_ok=True)
+                page.screenshot(path=os.path.join(scratch_dir, "mobile_home_red_glass.png"))
+                print("[APK 2] Mobile 390x844 clean glassy-red header, bottom nav, and 0 overflow verified")
+
+                # Tap mobile search icon -> full-width search bar -> clean search results (no unrelated shelves)
+                page.click("#btn-mob-search")
+                page.wait_for_selector("#main-hdr.search-open", timeout=5000)
+                q_box = page.locator("#q-in").bounding_box()
+                assert q_box and q_box["width"] >= 160, f"Mobile search input too narrow: {q_box}"
+                page.fill("#q-in", "blender open movie")
+                page.click("#btn-search")
+                page.wait_for_selector("#search-filters", state="visible", timeout=15000)
+                page.wait_for_selector("#grid-home .v-card", timeout=20000)
+                for hs in ["#shelf-continue", "#shelf-shorts", "#shelf-archive", "#shelf-local"]:
+                    assert not page.is_visible(hs), f"Mobile search should hide {hs}"
+                page.click("#btn-exit-search")
+                page.wait_for_function("() => document.querySelector('#home-feed-hdr').textContent === 'Recommended Videos'", timeout=15000)
+                print("[APK 2b] Mobile full-width Search UI & clean search results verified")
 
                 # Open Mobile Library -> Scan Device Videos -> Play local MP4 with 206 Range
                 page.click("#mb-lib")
@@ -432,8 +456,17 @@ public class ApkLiveHarness {
                 assert h5["ready"] >= 2 and len(apk_206_seen) >= 1, f"APK local MP4 206 failed: {h5}, 206={apk_206_seen}"
                 print(f"[APK 3] APK Engine MediaStore scan & HTTP 206 mobile <video> playback verified (readyState={h5['ready']})")
 
-                # Open Mobile Drawer -> Settings -> Check Android Native Engine status + WAL Verify
+                # Back / Search from Watch automatically docks live Mini-Player above bottom nav!
+                page.click("#btn-mob-search")
+                page.wait_for_selector("#mini-dock.open", timeout=5000)
+                assert page.evaluate("Boolean(document.querySelector('#watch-stage.stage-mini'))"), "Expected live #watch-stage.stage-mini active"
+                assert page.is_visible("#mini-prog-fill")
+                page.screenshot(path=os.path.join(scratch_dir, "mobile_miniplayer_search.png"))
                 assert page.evaluate("window.__ktHandleBack()") is True
+                page.click("#btn-mini-close")
+                assert not page.is_visible("#mini-dock")
+
+                # Open Mobile Drawer -> Settings -> Check Android Native Engine status + WAL Verify
                 page.click("#btn-menu")
                 page.wait_for_selector("#sidebar.open", timeout=5000)
                 page.click("#btn-side-settings")
@@ -449,7 +482,7 @@ public class ApkLiveHarness {
                 )
                 assert page.evaluate("window.__ktHandleBack()") is True
                 assert not page.is_visible("#modal-settings")
-                print("[APK 4] Mobile drawer, Android Native APK Engine badge, and WAL verification verified")
+                print("[APK 4] Mobile auto Mini-Player while searching, drawer, Native APK badge, and WAL verified")
 
                 # YouTube Watch + Comment on Mobile APK UI
                 page.click("#mb-home")
@@ -464,9 +497,9 @@ public class ApkLiveHarness {
                     "() => document.querySelector('#w-cmt-list').textContent.includes('APK Live Persistence Check')",
                     timeout=8000,
                 )
-                page.click("#btn-mini")
+                assert page.evaluate("window.__ktHandleBack()") is True
                 page.wait_for_selector("#mini-dock.open", timeout=5000)
-                page.click("#btn-mini-expand")
+                page.click("#mini-dock-bar")
                 page.wait_for_selector("#view-watch", state="visible", timeout=5000)
                 page.wait_for_timeout(500)
                 assert not page_errors, f"APK UI page errors: {page_errors}"

@@ -7,42 +7,42 @@
 <title>KorTube — Liquid Glass Video Platform</title>
 <style>
 :root{
-  --bg:#07090f;
-  --bg2:#0d111b;
-  --panel:rgba(16,20,31,.76);
-  --panel-solid:#121725;
+  --bg:#070709;
+  --bg2:#101115;
+  --panel:rgba(15,16,21,.80);
+  --panel-solid:#121318;
   --glass:rgba(255,255,255,.06);
   --glass2:rgba(255,255,255,.12);
   --glass3:rgba(255,255,255,.18);
   --stroke:rgba(255,255,255,.11);
   --hi:rgba(255,255,255,.22);
-  --txt:#f5f7fc;
-  --mut:#9aa4ba;
-  --accent:#ff2a55;
-  --accent2:#8b5cf6;
-  --accent3:#06b6d4;
+  --txt:#f6f7fa;
+  --mut:#9da3b0;
+  --accent:#ff0026;
+  --accent2:#a30016;
+  --accent3:#ff2e3b;
   --ok:#10d68a;
   --warn:#f59e0b;
-  --shadow:0 22px 54px rgba(0,0,0,.58);
-  --glow:0 10px 30px rgba(255,42,85,.28);
+  --shadow:0 22px 54px rgba(0,0,0,.64);
+  --glow:0 10px 28px rgba(255,0,38,.30);
   --blur:28px;
   --radius:16px;
   --font:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,Inter,sans-serif;
 }
 body.light{
-  --bg:#eef2f9;
+  --bg:#f4f4f6;
   --bg2:#ffffff;
-  --panel:rgba(255,255,255,.82);
+  --panel:rgba(255,255,255,.86);
   --panel-solid:#ffffff;
-  --glass:rgba(15,23,42,.05);
-  --glass2:rgba(15,23,42,.10);
-  --glass3:rgba(15,23,42,.16);
-  --stroke:rgba(15,23,42,.11);
+  --glass:rgba(15,18,24,.055);
+  --glass2:rgba(15,18,24,.10);
+  --glass3:rgba(15,18,24,.16);
+  --stroke:rgba(15,18,24,.11);
   --hi:rgba(255,255,255,.96);
-  --txt:#0f172a;
-  --mut:#526079;
-  --shadow:0 18px 42px rgba(15,23,42,.12);
-  --glow:0 10px 26px rgba(255,42,85,.18);
+  --txt:#111318;
+  --mut:#596070;
+  --shadow:0 18px 42px rgba(15,18,24,.12);
+  --glow:0 10px 26px rgba(255,0,38,.20);
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;margin:0;padding:0}
@@ -60,16 +60,15 @@ body{
   z-index:-1;
   pointer-events:none;
   background:
-    radial-gradient(circle at 14% 12%,rgba(255,42,85,.18),transparent 42%),
-    radial-gradient(circle at 86% 16%,rgba(139,92,246,.18),transparent 44%),
-    radial-gradient(circle at 52% 88%,rgba(6,182,212,.11),transparent 46%);
+    radial-gradient(circle at 14% 12%,rgba(255,0,38,.14),transparent 42%),
+    radial-gradient(circle at 86% 18%,rgba(165,0,22,.12),transparent 44%),
+    radial-gradient(circle at 50% 90%,rgba(220,16,32,.08),transparent 48%);
   transition:opacity .4s ease;
 }
 body.light .bg-mesh{
   background:
-    radial-gradient(circle at 14% 12%,rgba(255,42,85,.11),transparent 44%),
-    radial-gradient(circle at 86% 16%,rgba(139,92,246,.12),transparent 46%),
-    radial-gradient(circle at 50% 88%,rgba(6,182,212,.09),transparent 48%);
+    radial-gradient(circle at 14% 12%,rgba(255,0,38,.09),transparent 44%),
+    radial-gradient(circle at 86% 18%,rgba(180,0,24,.08),transparent 46%);
 }
 .app{
   position:relative;
@@ -260,14 +259,14 @@ body.light header{background:rgba(242,245,251,.84)}
   background:var(--glass);
   border:1px solid var(--stroke);
   border-radius:999px;
-  padding:6px 12px;
+  padding:5px 10px;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.08);
   transition:border-color .16s,background .16s,box-shadow .16s;
 }
 .search-pill:focus-within{
   background:var(--glass2);
-  border-color:var(--hi);
-  box-shadow:0 0 0 3px rgba(139,92,246,.16),inset 0 1px 0 var(--hi);
+  border-color:rgba(255,0,38,.55);
+  box-shadow:0 0 0 3px rgba(255,0,38,.18),inset 0 1px 0 var(--hi);
 }
 .search-pill input{
   flex:1;
@@ -276,17 +275,18 @@ body.light header{background:rgba(242,245,251,.84)}
   background:transparent;
   color:var(--txt);
   outline:0;
-  font-size:14px;
+  font-size:14.5px;
   font-family:inherit;
 }
+.search-back-btn{display:none !important}
 .search-pop{
   position:absolute;
   top:calc(100% + 8px);
   left:0;
   right:0;
-  background:var(--panel);
-  backdrop-filter:blur(32px) saturate(180%);
-  -webkit-backdrop-filter:blur(32px) saturate(180%);
+  background:rgba(13,14,19,.98);
+  backdrop-filter:blur(36px) saturate(180%);
+  -webkit-backdrop-filter:blur(36px) saturate(180%);
   border:1px solid var(--hi);
   border-radius:16px;
   box-shadow:var(--shadow);
@@ -294,20 +294,21 @@ body.light header{background:rgba(242,245,251,.84)}
   display:none;
   flex-direction:column;
   gap:2px;
-  z-index:65;
-  max-height:360px;
+  z-index:75;
+  max-height:62vh;
   overflow-y:auto;
 }
+body.light .search-pop{background:rgba(255,255,255,.99)}
 .search-pop.open{display:flex}
 .sp-item{
   display:flex;
   align-items:center;
   justify-content:space-between;
   gap:10px;
-  padding:9px 12px;
+  padding:10px 12px;
   border-radius:10px;
   cursor:pointer;
-  font-size:13.5px;
+  font-size:14px;
   color:var(--txt);
   transition:background .12s;
 }
@@ -318,7 +319,7 @@ body.light header{background:rgba(242,245,251,.84)}
   color:var(--mut);
   font-size:12px;
   cursor:pointer;
-  padding:2px 6px;
+  padding:4px 8px;
   border-radius:6px;
 }
 .sp-del:hover{background:var(--glass2);color:var(--txt)}
@@ -363,12 +364,13 @@ body.light header{background:rgba(242,245,251,.84)}
 .pill-btn:hover{background:var(--glass2);border-color:var(--hi)}
 .pill-btn:active{transform:scale(.97)}
 .pill-btn.grad{
-  background:linear-gradient(135deg,var(--accent),var(--accent2));
-  border-color:transparent;
+  background:linear-gradient(135deg,rgba(255,10,38,.94),rgba(165,0,22,.94));
+  backdrop-filter:blur(14px);
+  border:1px solid rgba(255,115,125,.34);
   color:#fff;
-  box-shadow:var(--glow),inset 0 1px 1px rgba(255,255,255,.35);
+  box-shadow:var(--glow),inset 0 1px 1px rgba(255,255,255,.38);
 }
-.pill-btn.grad:hover{filter:brightness(1.06)}
+.pill-btn.grad:hover{filter:brightness(1.07)}
 .pill-btn.sub-on{
   background:var(--txt);
   color:var(--bg);
@@ -470,7 +472,7 @@ body.light .v-card:hover{background:rgba(15,23,42,.035)}
   aspect-ratio:16/9;
   border-radius:14px;
   overflow:hidden;
-  background:linear-gradient(135deg,#1b2136,#0e121f);
+  background:linear-gradient(135deg,#181113,#0b0b0e);
   border:1px solid var(--stroke);
   box-shadow:0 8px 24px rgba(0,0,0,.28);
   transition:transform .2s cubic-bezier(.2,.8,.2,1),border-color .2s,box-shadow .2s;
@@ -523,8 +525,8 @@ body.light .v-card:hover{background:rgba(15,23,42,.035)}
   letter-spacing:.05em;
   text-transform:uppercase;
 }
-.kind-badge.mp4{background:rgba(16,214,138,.22);border-color:rgba(16,214,138,.5);color:#7cf7c6}
-.kind-badge.local{background:rgba(6,182,212,.22);border-color:rgba(6,182,212,.5);color:#7ee8fa}
+.kind-badge.mp4{background:rgba(255,0,38,.26);border-color:rgba(255,60,80,.55);color:#ffd6dc}
+.kind-badge.local{background:rgba(255,0,38,.24);border-color:rgba(255,60,80,.50);color:#ffd6dc}
 .card-hover-actions{
   position:absolute;
   right:8px;
@@ -642,7 +644,7 @@ body.light .v-card:hover{background:rgba(15,23,42,.035)}
   border-radius:16px;
   overflow:hidden;
   border:1px solid var(--stroke);
-  background:linear-gradient(135deg,#251936,#101320);
+  background:linear-gradient(135deg,#1d0a0f,#0b0b0e);
   transition:transform .18s,border-color .18s;
 }
 .s-card:hover .s-box{transform:translateY(-2px);border-color:var(--hi)}
@@ -672,8 +674,8 @@ body.light .v-card:hover{background:rgba(15,23,42,.035)}
   inset:-18px -18px -14px;
   border-radius:26px;
   background:
-    radial-gradient(circle at 30% 40%,rgba(255,42,85,.32),transparent 62%),
-    radial-gradient(circle at 75% 55%,rgba(139,92,246,.32),transparent 62%);
+    radial-gradient(circle at 30% 40%,rgba(255,0,38,.30),transparent 62%),
+    radial-gradient(circle at 75% 55%,rgba(165,0,22,.28),transparent 62%);
   filter:blur(34px);
   opacity:.72;
   z-index:0;
@@ -681,21 +683,37 @@ body.light .v-card:hover{background:rgba(15,23,42,.035)}
   transition:opacity .35s ease;
 }
 body.no-ambient .ambient-aura{opacity:0}
-.player-wrap{
+.player-anchor{
   position:relative;
   z-index:1;
   width:100%;
   aspect-ratio:16/9;
   max-height:74vh;
   border-radius:16px;
+  background:#000;
+  border:1px solid var(--hi);
+  box-shadow:var(--shadow);
+}
+.watch-layout.theater .player-anchor{
+  aspect-ratio:21/9;
+  max-height:78vh;
+}
+.player-wrap{
+  position:fixed;
+  z-index:15;
+  border-radius:16px;
   overflow:hidden;
   background:#000;
   border:1px solid var(--hi);
   box-shadow:var(--shadow);
 }
-.watch-layout.theater .player-wrap{
-  aspect-ratio:21/9;
-  max-height:78vh;
+.player-wrap.stage-hidden{display:none !important}
+.player-wrap.stage-mini{
+  z-index:61;
+  border-radius:12px;
+  border:0;
+  box-shadow:none;
+  pointer-events:none;
 }
 .player-wrap iframe,.player-wrap video{
   width:100%;
@@ -873,29 +891,49 @@ input.field:focus,select.field:focus,textarea.field:focus{border-color:var(--hi)
   right:16px;
   bottom:16px;
   z-index:60;
-  width:348px;
-  background:var(--panel);
-  backdrop-filter:blur(30px) saturate(180%);
-  -webkit-backdrop-filter:blur(30px) saturate(180%);
+  width:352px;
+  background:rgba(14,15,20,.90);
+  backdrop-filter:blur(32px) saturate(185%);
+  -webkit-backdrop-filter:blur(32px) saturate(185%);
   border:1px solid var(--hi);
-  border-radius:18px;
+  border-radius:16px;
   overflow:hidden;
   box-shadow:var(--shadow);
   display:none;
   flex-direction:column;
+  touch-action:pan-y;
 }
+body.light .mini-dock{background:rgba(255,255,255,.94)}
 .mini-dock.open{display:flex}
+.mini-prog{
+  position:absolute;
+  left:0;
+  right:0;
+  top:0;
+  height:2.5px;
+  background:rgba(255,255,255,.14);
+  z-index:3;
+}
+.mini-prog-fill{
+  height:100%;
+  width:18%;
+  background:var(--accent);
+  box-shadow:0 0 8px rgba(255,0,38,.7);
+  transition:width .4s linear;
+}
 .mini-video-slot{
   width:100%;
   aspect-ratio:16/9;
   background:#000;
   position:relative;
+  flex-shrink:0;
 }
 .mini-video-slot .player-wrap{
   border-radius:0;
   border:0;
   max-height:none;
   box-shadow:none;
+  height:100%;
 }
 .mini-dock-bar{
   display:flex;
@@ -904,29 +942,34 @@ input.field:focus,select.field:focus,textarea.field:focus{border-color:var(--hi)
   gap:8px;
   padding:9px 12px;
   cursor:pointer;
+  min-width:0;
+  flex:1;
 }
 .kw-toast{
   position:fixed;
   left:50%;
-  top:66px;
-  transform:translateX(-50%) translateY(-14px);
+  bottom:84px;
+  transform:translateX(-50%) translateY(14px);
   z-index:99;
   max-width:90vw;
   padding:10px 18px;
   border-radius:999px;
-  background:rgba(12,15,24,.94);
+  background:rgba(14,15,20,.96);
   backdrop-filter:blur(16px);
   color:#fff;
   font-size:12.5px;
   font-weight:600;
-  border:1px solid rgba(255,255,255,.22);
-  box-shadow:0 12px 32px rgba(0,0,0,.55);
+  border:1px solid rgba(255,0,38,.36);
+  box-shadow:0 12px 32px rgba(0,0,0,.60);
   opacity:0;
   pointer-events:none;
   transition:.2s ease;
   text-align:center;
 }
 .kw-toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+@media(max-width:860px){
+  .kw-toast{bottom:calc(134px + env(safe-area-inset-bottom,0px))}
+}
 .modal-back{
   position:fixed;
   inset:0;
@@ -1002,7 +1045,7 @@ input.field:focus,select.field:focus,textarea.field:focus{border-color:var(--hi)
 .ch-banner{
   height:110px;
   border-radius:16px;
-  background:linear-gradient(125deg,rgba(255,42,85,.35),rgba(139,92,246,.35),rgba(6,182,212,.28));
+  background:linear-gradient(125deg,rgba(255,0,38,.36),rgba(140,0,18,.34),rgba(20,20,26,.85));
   border:1px solid var(--stroke);
   position:relative;
   overflow:hidden;
@@ -1058,12 +1101,43 @@ input.field:focus,select.field:focus,textarea.field:focus{border-color:var(--hi)
   .sk-only-desk{display:none}
   .sk-only-mob{display:inline-grid}
   .hdr-brand-mob{display:flex}
-  header{padding:9px 10px;gap:6px}
-  .search-pill{padding:5px 8px;gap:6px}
-  #btn-search{padding:7px 11px;font-size:12px}
-  .scroll-area{padding:10px 12px 92px;gap:16px}
+  header{padding:8px 12px;gap:8px;justify-content:space-between}
+  header:not(.search-open) .search-wrap{display:none}
+  header.search-open .hdr-left,
+  header.search-open .hdr-actions{display:none}
+  header.search-open .search-wrap{display:block;max-width:none;width:100%}
+  header.search-open .search-back-btn{display:inline-grid !important;width:32px;height:32px}
+  header.search-open .search-pill{padding:5px 8px;gap:6px;width:100%}
+  header.search-open #btn-search{padding:7px 14px;font-size:12.5px}
+  header.search-open .search-pop{
+    position:fixed;
+    left:10px;
+    right:10px;
+    top:62px;
+    max-height:66vh;
+  }
+  .scroll-area{padding:10px 12px 142px;gap:16px}
   .yt-grid{grid-template-columns:1fr;gap:18px}
-  .mini-dock{left:10px;right:10px;width:auto;bottom:calc(68px + env(safe-area-inset-bottom,0px))}
+  .mini-dock{
+    left:8px;
+    right:8px;
+    width:auto;
+    bottom:calc(62px + env(safe-area-inset-bottom,0px));
+    border-radius:14px;
+    flex-direction:row;
+    align-items:center;
+    height:64px;
+  }
+  .mini-video-slot{
+    width:112px;
+    height:64px;
+    aspect-ratio:auto;
+  }
+  .mini-dock-bar{
+    padding:6px 10px;
+    gap:6px;
+  }
+  #btn-mini-next,#btn-mini-expand{display:none}
   .mob-nav{
     position:fixed;
     left:0;
@@ -1072,13 +1146,13 @@ input.field:focus,select.field:focus,textarea.field:focus{border-color:var(--hi)
     z-index:45;
     display:grid;
     grid-template-columns:repeat(4,1fr);
-    background:rgba(10,12,20,.92);
+    background:rgba(10,11,15,.94);
     backdrop-filter:blur(24px) saturate(160%);
     -webkit-backdrop-filter:blur(24px) saturate(160%);
     border-top:1px solid var(--stroke);
     padding:6px 4px calc(8px + env(safe-area-inset-bottom,0px));
   }
-  body.light .mob-nav{background:rgba(244,246,251,.94)}
+  body.light .mob-nav{background:rgba(244,244,246,.95)}
   .mob-tab{
     background:transparent;
     border:0;
@@ -1148,7 +1222,7 @@ input.field:focus,select.field:focus,textarea.field:focus{border-color:var(--hi)
   </aside>
 
   <main>
-    <header>
+    <header id="main-hdr">
       <div class="hdr-left">
         <button type="button" id="btn-menu" class="icon-btn" aria-label="Menu"></button>
         <div class="hdr-brand-mob" id="mob-brand-home">
@@ -1159,15 +1233,17 @@ input.field:focus,select.field:focus,textarea.field:focus{border-color:var(--hi)
 
       <div class="search-wrap">
         <div class="search-pill">
+          <button type="button" id="btn-search-back" class="icon-btn search-back-btn" aria-label="Close search"></button>
           <span id="ico-search" class="mut-xs"></span>
-          <input id="q-in" placeholder="Search videos, creators, music, movies..." autocomplete="off"/>
+          <input id="q-in" placeholder="Search KorTube..." autocomplete="off"/>
           <button type="button" id="btn-clear-q" class="icon-btn" style="width:26px;height:26px;display:none" aria-label="Clear"></button>
+          <button type="button" id="btn-search" class="pill-btn grad sm">Search</button>
         </div>
         <div id="search-pop" class="search-pop"></div>
       </div>
 
       <div class="hdr-actions">
-        <button type="button" id="btn-search" class="pill-btn grad">Search</button>
+        <button type="button" id="btn-mob-search" class="icon-btn sk-only-mob" aria-label="Search"></button>
         <button type="button" id="btn-hdr-settings" class="icon-btn sk-only-desk" aria-label="Settings" title="Settings & WAL"></button>
         <button type="button" id="btn-theme" class="icon-btn" aria-label="Theme" title="Toggle Glass Light/Dark"></button>
       </div>
@@ -1202,6 +1278,7 @@ input.field:focus,select.field:focus,textarea.field:focus{border-color:var(--hi)
               <option value="rel">Relevance</option>
               <option value="title">Title (A-Z)</option>
             </select>
+            <button type="button" id="btn-exit-search" class="pill-btn sm">Clear</button>
           </div>
         </div>
 
@@ -1248,7 +1325,7 @@ input.field:focus,select.field:focus,textarea.field:focus{border-color:var(--hi)
       <div id="view-watch" class="col" style="display:none;gap:16px">
         <div class="row" style="justify-content:space-between">
           <div class="row" style="gap:8px">
-            <button type="button" class="pill-btn sm" id="btn-watch-back">Back</button>
+            <button type="button" class="pill-btn sm" id="btn-watch-back">Minimize</button>
             <span class="mut-xs" id="w-queue-pill"></span>
           </div>
           <div class="row" style="gap:7px">
@@ -1265,11 +1342,7 @@ input.field:focus,select.field:focus,textarea.field:focus{border-color:var(--hi)
           <div class="col" style="gap:12px;min-width:0">
             <div class="player-host" id="watch-player-host">
               <div class="ambient-aura" id="ambient-aura"></div>
-              <div class="player-wrap" id="watch-stage">
-                <div id="yt-stage" style="width:100%;height:100%;display:none"></div>
-                <video id="html5-vid" controls playsinline style="display:none"></video>
-                <div class="stats-nerd" id="stats-nerd"></div>
-              </div>
+              <div class="player-anchor" id="watch-anchor"></div>
             </div>
 
             <h1 class="w-title" id="w-title">Video Title</h1>
@@ -1475,12 +1548,19 @@ input.field:focus,select.field:focus,textarea.field:focus{border-color:var(--hi)
   </main>
 </div>
 
+<div class="player-wrap stage-hidden" id="watch-stage">
+  <div id="yt-stage" style="width:100%;height:100%;display:none"></div>
+  <video id="html5-vid" controls playsinline style="display:none"></video>
+  <div class="stats-nerd" id="stats-nerd"></div>
+</div>
+
 <div class="mini-dock" id="mini-dock">
+  <div class="mini-prog"><div class="mini-prog-fill" id="mini-prog-fill"></div></div>
   <div class="mini-video-slot" id="mini-video-slot"></div>
   <div class="mini-dock-bar" id="mini-dock-bar">
     <div class="col" style="gap:2px;flex:1;min-width:0">
       <b id="mini-title" style="font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Playing</b>
-      <span id="mini-ch" class="mut-xs">KorTube</span>
+      <span id="mini-ch" class="mut-xs" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">KorTube</span>
     </div>
     <div class="row" style="gap:5px;flex-shrink:0">
       <button type="button" class="pill-btn sm" id="btn-mini-play">Pause</button>
@@ -1586,6 +1666,7 @@ var SVG={
   lib:'M 4 4 H 18 V 18 H 4 Z M 8 20 H 20 V 8',
   menu:'M 3 6 H 21 M 3 12 H 21 M 3 18 H 21',
   search:'M 11 4 A 7 7 0 1 0 18 11 A 7 7 0 0 0 11 4 Z M 21 21 L 16 16',
+  back:'M 19 12 H 5 M 12 19 L 5 12 L 12 5',
   theme:'M 12 3 A 9 9 0 1 0 21 12 A 7 7 0 0 1 12 3 Z',
   close:'M 18 6 L 6 18 M 6 6 L 18 18',
   gear:'M 12 15 A 3 3 0 1 0 12 9 A 3 3 0 0 0 12 15 Z M 19.4 15 L 21 12 L 19.4 9 L 17 8.5 L 16 6 L 12 5 L 8 6 L 7 8.5 L 4.6 9 L 3 12 L 4.6 15 L 7 15.5 L 8 18 L 12 19 L 16 18 L 17 15.5 Z',
@@ -1618,6 +1699,8 @@ setIco(q('ico-nv-subs'),'subs',18,false);
 setIco(q('ico-nv-lib'),'lib',18,false);
 setIco(q('btn-menu'),'menu',18,false);
 setIco(q('ico-search'),'search',15,false);
+setIco(q('btn-mob-search'),'search',17,false);
+setIco(q('btn-search-back'),'back',16,false);
 setIco(q('btn-clear-q'),'close',14,false);
 setIco(q('btn-theme'),'theme',17,false);
 setIco(q('btn-hdr-settings'),'gear',17,false);
@@ -1640,7 +1723,7 @@ var curShortIdx=0,libTab='history',activePlaylistName='Watch Later';
 var stateRestored=false,uiSyncTimer=null,toastTimer=null,progTimer=null;
 var ytApiLoading=false,ytApiQueue=[],ytReadySeen=false,ytWatchdog=null,ytGen=0,altIds=[],altIdx=0;
 var feedCache={};
-var searchFilter='all',searchSort='rel',isSearchMode=false;
+var searchFilter='all',searchSort='rel',isSearchMode=false,activeHomeCat='all';
 var recentSearches=['rust systems programming','blender open movie','lofi hip hop live'];
 var hiddenIds={},bellPrefs={},loopOne=false,ambientOn=true,statsOn=false,descExpanded=false;
 var pendingPlVideoId='',ctxTargetVideo=null;
@@ -1725,15 +1808,79 @@ var EXPLORE_ITEMS=[
   });
 })();
 
-function restoreWatchStageHost(){
-  var stage=q('watch-stage');
-  var host=q('watch-player-host');
-  if(stage&&host&&stage.parentNode!==host){
-    host.appendChild(stage);
+var playerLive=false;
+
+function syncStageBounds(){
+  var stage=q('watch-stage');if(!stage)return;
+  if(!playerLive){
+    stage.classList.add('stage-hidden');
+    stage.classList.remove('stage-mini');
+    return;
   }
+  var anchor=(curView==='watch')?q('watch-anchor'):(q('mini-dock').classList.contains('open')?q('mini-video-slot'):null);
+  if(!anchor){
+    stage.classList.add('stage-hidden');
+    return;
+  }
+  var r=anchor.getBoundingClientRect();
+  if(r.width<20||r.height<20){
+    stage.classList.add('stage-hidden');
+    return;
+  }
+  stage.classList.remove('stage-hidden');
+  stage.classList.toggle('stage-mini',curView!=='watch');
+  stage.style.left=Math.round(r.left)+'px';
+  stage.style.top=Math.round(r.top)+'px';
+  stage.style.width=Math.round(r.width)+'px';
+  stage.style.height=Math.round(r.height)+'px';
+}
+q('main-scroll').addEventListener('scroll',syncStageBounds,{passive:true});
+window.addEventListener('resize',syncStageBounds);
+
+function restoreWatchStageHost(){
+  requestAnimationFrame(syncStageBounds);
+}
+
+function minimizeToMiniPlayer(){
+  if(!curWatch||!playerLive)return;
+  q('mini-title').textContent=curWatch.title||'Playing';
+  q('mini-ch').textContent=curWatch.channel||'KorTube';
+  q('mini-dock').classList.add('open');
+  syncStageBounds();
+  requestAnimationFrame(syncStageBounds);
+}
+
+function closeMiniPlayer(){
+  q('mini-dock').classList.remove('open');
+  playerLive=false;
+  stopPlayers();
+  syncStageBounds();
+}
+
+function openMobileSearch(){
+  if(curView==='watch'&&playerLive){
+    setView(prevView==='watch'?'home':prevView);
+  }
+  q('main-hdr').classList.add('search-open');
+  setTimeout(function(){
+    q('q-in').focus();
+    renderSearchSuggestions();
+  },20);
+}
+
+function closeMobileSearch(){
+  q('main-hdr').classList.remove('search-open');
+  q('search-pop').classList.remove('open');
 }
 
 function setView(v){
+  if(curView==='watch'&&v!=='watch'&&playerLive){
+    if(v==='shorts'){
+      closeMiniPlayer();
+    }else{
+      minimizeToMiniPlayer();
+    }
+  }
   if(curView!=='watch'&&curView!=='channel'&&curView!==v)prevView=curView;
   curView=v;
   ['home','watch','shorts','subs','channel','lib'].forEach(function(k){
@@ -1744,7 +1891,10 @@ function setView(v){
   q('main-scroll').scrollTop=0;
   if(v==='watch'){
     q('mini-dock').classList.remove('open');
-    restoreWatchStageHost();
+    syncStageBounds();
+    requestAnimationFrame(syncStageBounds);
+  }else if(q('mini-dock').classList.contains('open')){
+    requestAnimationFrame(syncStageBounds);
   }
   if(v==='shorts'&&shortsVideos.length)loadShortAt(curShortIdx);
   if(v==='subs')renderSubsView();
@@ -1762,6 +1912,8 @@ q('btn-watch-back').addEventListener('click',function(){setView(prevView==='watc
 q('btn-ch-back').addEventListener('click',function(){setView(prevView==='channel'?'home':prevView);});
 q('btn-clear-hist').addEventListener('click',function(){libTab='history';setView('lib');});
 q('btn-open-shorts').addEventListener('click',function(){setView('shorts');});
+q('btn-mob-search').addEventListener('click',openMobileSearch);
+q('btn-search-back').addEventListener('click',closeMobileSearch);
 
 function closeAllOverlays(){
   q('search-pop').classList.remove('open');
@@ -1773,11 +1925,12 @@ function closeAllOverlays(){
   return closed;
 }
 document.addEventListener('click',function(e){
-  if(!e.target.closest('.search-wrap'))q('search-pop').classList.remove('open');
+  if(!e.target.closest('.search-wrap')&&!e.target.closest('#btn-mob-search'))q('search-pop').classList.remove('open');
   if(!e.target.closest('#ctx-pop')&&!e.target.closest('.v-menu-btn'))q('ctx-pop').classList.remove('open');
 });
 
 window.__ktHandleBack=function(){
+  if(q('main-hdr').classList.contains('search-open')){closeMobileSearch();return true;}
   if(closeAllOverlays())return true;
   if(q('sidebar').classList.contains('open')){toggleSidebar(false);return true;}
   if(curView==='watch'||curView==='channel'){setView(prevView==='watch'||prevView==='channel'?'home':prevView);return true;}
@@ -2026,10 +2179,27 @@ function getResumeSeconds(vid){
   return (h&&h.progress_sec&&h.progress_sec>4)?Number(h.progress_sec):0;
 }
 
+function updateMiniProgressUi(){
+  var pf=q('mini-prog-fill');if(!pf)return;
+  var cur=0,dur=0;
+  var hv=q('html5-vid');
+  if(hv.style.display!=='none'){
+    cur=hv.currentTime||0;dur=hv.duration||0;
+  }else if(window.ytPlayer&&typeof window.ytPlayer.getCurrentTime==='function'){
+    try{cur=window.ytPlayer.getCurrentTime()||0;dur=window.ytPlayer.getDuration()||0;}catch(e){}
+  }
+  var pct=dur>0?Math.min(100,Math.max(2,Math.round((cur/dur)*100))):8;
+  pf.style.width=pct+'%';
+}
+
 function startWatchProgressLoop(){
   if(progTimer)clearInterval(progTimer);
+  var tick=0;
   progTimer=setInterval(function(){
     if(!curWatch)return;
+    tick++;
+    updateMiniProgressUi();
+    if(tick%5!==0){updateStatsForNerds();return;}
     var sec=0;
     var hv=q('html5-vid');
     if(hv.style.display!=='none'&&!hv.paused){
@@ -2044,7 +2214,7 @@ function startWatchProgressLoop(){
       });
     }
     updateStatsForNerds();
-  },5000);
+  },1000);
 }
 
 function startYtEmbed(vid){
@@ -2226,6 +2396,11 @@ function openWatch(v,listCtx){
   },function(){loadBackendState();});
 
   stopPlayers();
+  playerLive=true;
+  syncStageBounds();
+  requestAnimationFrame(syncStageBounds);
+  if(q('mini-prog-fill'))q('mini-prog-fill').style.width='4%';
+  q('btn-mini-play').textContent='Pause';
   if(v.kind==='local'){
     startDirectHtml5('/api/stream?id='+encodeURIComponent(v.id));
   }else if(v.kind==='archive'){
@@ -2426,14 +2601,15 @@ q('btn-loop').addEventListener('click',function(){
   q('html5-vid').loop=loopOne;
   updateStatsForNerds();
 });
-q('btn-theater').addEventListener('click',function(){q('watch-layout').classList.toggle('theater');});
+q('btn-theater').addEventListener('click',function(){
+  q('watch-layout').classList.toggle('theater');
+  syncStageBounds();
+  requestAnimationFrame(syncStageBounds);
+});
 
 q('btn-mini').addEventListener('click',function(){
   if(!curWatch)return;
-  var slot=q('mini-video-slot');
-  slot.appendChild(q('watch-stage'));
   setView(prevView==='watch'?'home':prevView);
-  q('mini-dock').classList.add('open');
 });
 q('btn-mini-expand').addEventListener('click',function(){
   q('mini-dock').classList.remove('open');setView('watch');
@@ -2441,23 +2617,82 @@ q('btn-mini-expand').addEventListener('click',function(){
 q('mini-dock-bar').addEventListener('click',function(e){
   if(!e.target.closest('button')){q('mini-dock').classList.remove('open');setView('watch');}
 });
+q('mini-video-slot').addEventListener('click',function(){
+  if(curWatch){q('mini-dock').classList.remove('open');setView('watch');}
+});
 q('btn-mini-play').addEventListener('click',function(){
   var hv=q('html5-vid');
   if(hv.style.display!=='none'){
     if(hv.paused){hv.play().catch(function(){});q('btn-mini-play').textContent='Pause';}
     else{hv.pause();q('btn-mini-play').textContent='Play';}
-  }else if(window.ytPlayer&&window.ytPlayer.getPlayerState){
-    if(window.ytPlayer.getPlayerState()===1){window.ytPlayer.pauseVideo();q('btn-mini-play').textContent='Play';}
-    else{window.ytPlayer.playVideo();q('btn-mini-play').textContent='Pause';}
+  }else if(window.ytPlayer&&typeof window.ytPlayer.getPlayerState==='function'){
+    try{
+      if(window.ytPlayer.getPlayerState()===1){window.ytPlayer.pauseVideo();q('btn-mini-play').textContent='Play';}
+      else{window.ytPlayer.playVideo();q('btn-mini-play').textContent='Pause';}
+    }catch(e){}
   }
 });
 q('btn-mini-next').addEventListener('click',function(){
   if(upNextQueue.length){openWatch(upNextQueue[0],upNextQueue.slice(1));}
   else showToast('End of Up Next queue');
 });
-q('btn-mini-close').addEventListener('click',function(){
-  q('mini-dock').classList.remove('open');restoreWatchStageHost();stopPlayers();
-});
+q('btn-mini-close').addEventListener('click',closeMiniPlayer);
+
+// YouTube-style Watch swipe-down minimize + double-tap +/-10s seek gestures
+(function wireYouTubeGestures(){
+  var wx=0,wy=0,lastTapTs=0,lastTapSide='';
+  var host=q('watch-stage');
+  host.addEventListener('touchstart',function(e){
+    if(e.touches&&e.touches[0]){wx=e.touches[0].clientX;wy=e.touches[0].clientY;}
+  },{passive:true});
+  host.addEventListener('touchend',function(e){
+    if(curView!=='watch'||!e.changedTouches||!e.changedTouches[0])return;
+    var dx=e.changedTouches[0].clientX-wx;
+    var dy=e.changedTouches[0].clientY-wy;
+    if(dy>58&&Math.abs(dy)>Math.abs(dx)*1.2){
+      setView(prevView==='watch'?'home':prevView);
+      return;
+    }
+    if(Math.abs(dx)<18&&Math.abs(dy)<18){
+      var now=Date.now();
+      var rect=host.getBoundingClientRect();
+      var side=(e.changedTouches[0].clientX-rect.left)<(rect.width/2)?'L':'R';
+      if(now-lastTapTs<320&&lastTapSide===side){
+        var hv=q('html5-vid');
+        if(hv.style.display!=='none'){
+          var nt=Math.max(0,Math.min(hv.duration||99999,(hv.currentTime||0)+(side==='R'?10:-10)));
+          hv.currentTime=nt;
+          showToast(side==='R'?'+10s':'-10s');
+        }else if(window.ytPlayer&&window.ytPlayer.getCurrentTime){
+          try{
+            var yt=Math.max(0,(window.ytPlayer.getCurrentTime()||0)+(side==='R'?10:-10));
+            window.ytPlayer.seekTo(yt,true);
+            showToast(side==='R'?'+10s':'-10s');
+          }catch(err){}
+        }
+        lastTapTs=0;
+      }else{
+        lastTapTs=now;lastTapSide=side;
+      }
+    }
+  },{passive:true});
+
+  var mx=0,my=0;
+  var dock=q('mini-dock');
+  dock.addEventListener('touchstart',function(e){
+    if(e.touches&&e.touches[0]){mx=e.touches[0].clientX;my=e.touches[0].clientY;}
+  },{passive:true});
+  dock.addEventListener('touchend',function(e){
+    if(!e.changedTouches||!e.changedTouches[0])return;
+    var dx=e.changedTouches[0].clientX-mx;
+    var dy=e.changedTouches[0].clientY-my;
+    if(dy<-36&&Math.abs(dy)>Math.abs(dx)){
+      dock.classList.remove('open');setView('watch');
+    }else if(Math.abs(dx)>68||dy>42){
+      closeMiniPlayer();
+    }
+  },{passive:true});
+})();
 
 q('btn-pip').addEventListener('click',function(){
   var hv=q('html5-vid');
@@ -2701,6 +2936,14 @@ q('btn-lib-playall').addEventListener('click',function(){
   else showToast('No playable items in current view');
 });
 
+function syncHomeShelvesVisibility(){
+  var showAllShelves=(!isSearchMode&&activeHomeCat==='all');
+  q('shelf-local').style.display=(showAllShelves&&(stData.videos||[]).length)?'flex':'none';
+  q('shelf-continue').style.display=(showAllShelves&&(stData.history||[]).length)?'flex':'none';
+  q('shelf-shorts').style.display=showAllShelves?'flex':'none';
+  q('shelf-archive').style.display=showAllShelves?'flex':'none';
+}
+
 function loadBackendState(){
   fetch('/api/state').then(function(r){return r.json();}).then(function(d){
     stData=d||stData;
@@ -2725,15 +2968,14 @@ function loadBackendState(){
       sp.appendChild(b);
     });
     var locVids=(stData.videos||[]).map(mapLocalVideo);
-    q('shelf-local').style.display=locVids.length?'flex':'none';
     q('local-vid-cnt').textContent=locVids.length+' file(s)';
     if(locVids.length)renderGrid('grid-local',locVids,'');
 
     var cont=(stData.history||[]).slice(0,4).map(function(h){
       return {id:h.id,title:h.title,channel:h.channel,thumb:h.thumb,dur:h.dur,kind:h.kind,views:'Continue watching',published:''};
     });
-    q('shelf-continue').style.display=cont.length?'flex':'none';
     if(cont.length)renderGrid('grid-continue',cont,'');
+    syncHomeShelvesVisibility();
 
     if(curWatch){syncWatchActions();renderCommentsFor(String(curWatch.id));}
     if(curView==='shorts')syncShortButtons();
@@ -2744,6 +2986,7 @@ function loadBackendState(){
 
 function loadFeed(queryTerm,hdrLabel){
   q('search-filters').style.display=isSearchMode?'flex':'none';
+  syncHomeShelvesVisibility();
   if(queryTerm==='__archive__'){
     setView('home');
     q('home-feed-hdr').textContent='Open Cinema (Direct MP4)';
@@ -2794,6 +3037,7 @@ Array.prototype.forEach.call(document.querySelectorAll('#cat-strip .chip'),funct
     Array.prototype.forEach.call(document.querySelectorAll('#cat-strip .chip'),function(x){x.classList.remove('active');});
     b.classList.add('active');
     isSearchMode=false;
+    activeHomeCat=b.textContent==='All'?'all':b.getAttribute('data-cat');
     loadFeed(b.getAttribute('data-cat'),b.textContent==='All'?'Recommended Videos':b.textContent);
   });
 });
@@ -2832,8 +3076,9 @@ function runSearch(){
   var t=q('q-in').value.trim();
   if(!t)return;
   recentSearches=[t].concat(recentSearches.filter(function(x){return x.toLowerCase()!==t.toLowerCase();})).slice(0,10);
-  q('search-pop').classList.remove('open');
+  closeMobileSearch();
   isSearchMode=true;
+  activeHomeCat='search';
   setView('home');
   loadFeed(t,'Search: "'+t+'"');
   saveAppState();
@@ -2845,10 +3090,14 @@ q('q-in').addEventListener('input',function(){
 });
 q('btn-search').addEventListener('click',runSearch);
 q('q-in').addEventListener('keydown',function(e){if(e.key==='Enter')runSearch();});
-q('btn-clear-q').addEventListener('click',function(){
-  q('q-in').value='';q('btn-clear-q').style.display='none';q('search-pop').classList.remove('open');
-  isSearchMode=false;loadFeed('trending tech documentary music 2026','Recommended Videos');
-});
+function clearSearchFeed(){
+  q('q-in').value='';q('btn-clear-q').style.display='none';closeMobileSearch();
+  isSearchMode=false;activeHomeCat='all';
+  Array.prototype.forEach.call(document.querySelectorAll('#cat-strip .chip'),function(x){x.classList.toggle('active',x.textContent==='All');});
+  loadFeed('trending tech documentary music 2026','Recommended Videos');
+}
+q('btn-clear-q').addEventListener('click',clearSearchFeed);
+q('btn-exit-search').addEventListener('click',clearSearchFeed);
 
 q('btn-scan').addEventListener('click',function(){
   post('/api/scan',{dir:q('scan-dir').value||'.'},function(msg){loadBackendState();showToast(msg);});
