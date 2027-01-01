@@ -330,8 +330,9 @@ def test_apk_mobile_live(repo_dir: str, sample_mp4_src: str) -> None:
         ["/opt/android-sdk/build-tools/35.0.0/aapt2", "dump", "badging", apk_path], text=True
     )
     assert "package: name='dev.korus.kortube'" in badging
+    assert "launchable-activity: name='dev.korus.kortube.MainActivity'" in badging, f"Missing launchable-activity in badging:\n{badging}"
     assert "android.permission.READ_MEDIA_VIDEO" in badging
-    print("[APK 1] APK zip/dex/assets/manifest & READ_MEDIA_VIDEO verified")
+    print("[APK 1] APK zip/dex/assets/manifest, launchable-activity, & READ_MEDIA_VIDEO verified")
 
     classes_dir = os.path.join(repo_dir, "android", "build", "classes")
     jtmp = tempfile.mkdtemp(prefix="kt-apk-live-")
