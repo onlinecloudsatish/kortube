@@ -1,16 +1,16 @@
 # KorTube
 
-A fast, zero-crate pure-Rust + [Korus](https://github.com/onlinecloudsatish/korus) YouTube-alternative video platform with a responsive 16:9 Web UI, Shorts, Watch page (`YT.Player`, Theater mode, Mini-player, PiP, `0.5x`–`2.0x` playback speed, Up Next, Autoplay), Open Cinema direct MP4 streaming, local MP4/WebM/MKV/MOV byte-range (`206`) playback, FIPS 204 `ML-DSA-65` signed comments & provenance receipts, crash-safe SHA-256 `fsync` WAL ledger (`kortube.wal`), stdio MCP server, Windows `.exe`, and a **49 KB** Android APK.
+A fast, zero-crate pure-Rust + [Korus](https://github.com/onlinecloudsatish/korus) YouTube-alternative video platform featuring a **2,941-line** responsive Liquid Glass UI (`ui/index.html`), 16:9 video cards, Shorts 9:16 player, Watch page (`YT.Player`, Ambient Aura glow, Live DOM Mini-Player, Theater mode, PiP, `0.25x`–`2.0x` speed, Chapters, Stats for Nerds, Loop/Shuffle/Queue, Bell notifications), Search suggestions & filters, Custom Playlists modal, Open Cinema direct Archive MP4 streaming, local MP4/WebM/MKV/MOV byte-range (`206`) playback, FIPS 204 `ML-DSA-65` signed comments & provenance receipts, crash-safe SHA-256 `fsync` WAL ledger (`kortube.wal`), stdio MCP server, Windows `.exe`, and a **61 KB** Android APK.
 
 ## Key Metrics (Verified)
 
 | Artifact | Size / Result |
 | :--- | :--- |
-| Linux binary (`target/release/kortube`) | **586 KB** (zero external crates) |
-| Windows binary (`target/x86_64-pc-windows-gnu/release/kortube.exe`) | **556 KB** |
-| Android APK (`dist/kortube.apk`) | **49 KB** (`minSdk 24`, `targetSdk 35`, v2/v3 signed) |
+| Linux binary (`target/release/kortube`) | **637 KB** (`652,312 B`, zero external crates) |
+| Windows binary (`target/x86_64-pc-windows-gnu/release/kortube.exe`) | **607 KB** (`622,080 B`) |
+| Android APK (`dist/kortube.apk`) | **61 KB** (`62,059 B`, `minSdk 24`, `targetSdk 35`, v2/v3 signed) |
 | Korus native bundle (`dist/kortube-korus`) | **4.1 MB** (`korus compile app/kortube.kor`) |
-| Test & Audit Suite | Cargo unit + E2E, Playwright 12-check real browser E2E, Java JVM self-test, `korus check`/`test`/`eval` (`100%`), `korus mcp-audit --strict` (`0` findings) |
+| Test & Audit Suite | Cargo unit + E2E, Playwright 16-check live Web Desktop (`1440x900`) + APK Mobile (`390x844`) E2E, Java JVM self-test, `korus check`/`test`/`eval` (`100%`), `korus mcp-audit --strict` (`0` findings) |
 
 ---
 

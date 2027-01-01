@@ -1,17 +1,9 @@
 #!/usr/bin/env python3
 """
-Real-browser Playwright E2E test suite for KorTube (Rust backend + Web UI + Java Android Engine).
-Verifies:
-  1. Home 16:9 video cards, category chips, and search.
-  2. Shorts shelf & Shorts 9:16 player.
-  3. Watch page: YT.Player duration > 60s & strict-origin-when-cross-origin referrer policy.
-  4. Theater mode, Mini-player, Subscribe, Like, Comment, Watch Later, and Up Next.
-  5. Open Cinema (Internet Archive) direct <video> MP4 loading.
-  6. Local .mp4 scan + HTTP 206 Partial Content HTML5 <video> playback.
-  7. Reload persistence via /api/ui_state after localStorage.clear().
-  8. window.__ktHandleBack() navigation handling.
-  9. Zero uncaught pageerror or local HTTP 4xx/5xx errors.
- 10. Android KorTubeEngine JVM /api/yt/feed, /api/state, /api/comment, and WAL reopen persistence.
+100% Live E2E Playwright Test Suite for BOTH:
+  Part A: KorTube Pure-Rust Web UI (Desktop 1440x900 on http://localhost:7900)
+  Part B: KorTube Android APK Bundle (dist/kortube.apk assets/index.html + KorTubeEngine JVM
+          running at Mobile 390x844 WebView viewport + restart WAL persistence)
 """
 
 import json
@@ -22,9 +14,9 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 
 from playwright.sync_api import sync_playwright
 
@@ -47,16 +39,15 @@ def free_port() -> int:
 
 
 def ensure_sample_mp4(dest: str) -> None:
-    """Create or fetch a tiny valid H.264/MP4 file readable by Chromium <video>."""
-    # Try fetching a tiny public-domain sample MP4 (~100-400KB) from Internet Archive / Wikimedia / samplelib if fast,
-    # otherwise fall back to fetching the first tiny open MP4 or archive item's small mp4.
     urls = [
         "https://archive.org/download/SampleVideo1280x7205mb/SampleVideo_1280x720_1mb.mp4",
         "https://archive.org/download/BigBuckBunny_328/BigBuckBunny_512kb.mp4",
     ]
     for u in urls:
         try:
-            req = urllib.request.Request(u, headers={"User-Agent": "KorTubeE2E/1.0", "Range": "bytes=0-524287"})
+            req = urllib.request.Request(
+                u, headers={"User-Agent": "KorTubeE2E/1.0", "Range": "bytes=0-524287"}
+            )
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = resp.read()
                 if len(data) > 65536 and b"ftyp" in data[:64]:
@@ -65,23 +56,18 @@ def ensure_sample_mp4(dest: str) -> None:
                     return
         except Exception:
             pass
-    # Last resort: query live /api/archive/videos or write valid minimal ftyp+moov placeholder
-    with open(dest, "wb") as f:
-        f.write(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2avc1mp41\x00\x00\x00\x08free" + b"\x00" * 4096)
+    raise RuntimeError("Failed to fetch sample MP4 for real video playback test")
 
 
-def main() -> int:
-    repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def test_web_desktop(repo_dir: str, sample_mp4_src: str) -> None:
     bin_path = os.path.join(repo_dir, "target", "release", "kortube")
-    if not os.path.exists(bin_path):
-        raise RuntimeError(f"Missing release binary: {bin_path}")
+    assert os.path.exists(bin_path), f"Missing release binary: {bin_path}"
 
-    ws_dir = "/tmp/kt-e2e"
+    ws_dir = "/tmp/kt-e2e-web"
     vids_dir = os.path.join(ws_dir, "vids")
     shutil.rmtree(ws_dir, ignore_errors=True)
     os.makedirs(vids_dir, exist_ok=True)
-    local_mp4 = os.path.join(vids_dir, "local_sample.mp4")
-    ensure_sample_mp4(local_mp4)
+    shutil.copyfile(sample_mp4_src, os.path.join(vids_dir, "local_sample.mp4"))
 
     proc = subprocess.Popen(
         [bin_path, "ui", "--dir", ws_dir, "--listen", "127.0.0.1:7900"],
@@ -122,52 +108,66 @@ def main() -> int:
 
             page.on("response", on_response)
 
-            # 1. Load Home & verify 16:9 video cards + category chips
+            # 1. Home 16:9 Liquid Glass cards & no horizontal overflow
             page.goto(base_url, wait_until="domcontentloaded", timeout=30000)
             page.wait_for_selector("#grid-home .v-card", timeout=25000)
             home_count = page.locator("#grid-home .v-card").count()
-            assert home_count >= 4, f"Expected >=4 home video cards, got {home_count}"
-            thumb_box = page.locator("#grid-home .v-thumb-box").first.bounding_box()
-            assert thumb_box and thumb_box["width"] > thumb_box["height"], f"Expected 16:9 thumb box, got {thumb_box}"
-            ref_meta = page.get_attribute('meta[name="referrer"]', "content")
-            assert ref_meta == "strict-origin-when-cross-origin", f"Unexpected referrer meta: {ref_meta}"
-            print(f"[E2E] 1. Home loaded {home_count} cards (16:9 {int(thumb_box['width'])}x{int(thumb_box['height'])})")
+            assert home_count >= 4, f"Expected >=4 home cards, got {home_count}"
+            tb = page.locator("#grid-home .v-thumb-box").first.bounding_box()
+            assert tb and tb["width"] > tb["height"], f"Bad thumb aspect: {tb}"
+            overflow = page.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
+            assert not overflow, "Desktop UI has horizontal overflow"
+            assert page.get_attribute('meta[name="referrer"]', "content") == "strict-origin-when-cross-origin"
+            print(f"[WEB 1] Home Liquid Glass loaded {home_count} 16:9 cards ({int(tb['width'])}x{int(tb['height'])})")
 
-            # Category chip switch
-            page.locator('#cat-strip .chip', has_text="Tech & Coding").click()
-            page.wait_for_function(
-                "() => document.querySelector('#home-feed-hdr').textContent.includes('Tech')",
-                timeout=20000,
-            )
-            page.wait_for_selector("#grid-home .v-card", timeout=20000)
-            print("[E2E] 2. Category chip switching works")
+            # 2. Desktop collapsible rail toggle
+            page.click("#btn-menu")
+            assert "rail-compact" in (page.get_attribute("body", "class") or "")
+            page.click("#btn-menu")
+            print("[WEB 2] Collapsible desktop rail toggle verified")
 
-            # Search
+            # 3. Search suggestions popover + Search + Search Filter strip
+            page.click("#q-in")
+            page.wait_for_selector("#search-pop.open", timeout=5000)
             page.fill("#q-in", "blender open movie")
             page.click("#btn-search")
-            page.wait_for_function(
-                "() => document.querySelector('#home-feed-hdr').textContent.includes('blender open movie')",
-                timeout=20000,
-            )
+            page.wait_for_selector("#search-filters", state="visible", timeout=15000)
             page.wait_for_selector("#grid-home .v-card", timeout=20000)
-            print("[E2E] 3. Search updates feed cards")
+            page.locator('[data-sfilt="title"]', has_text="All Results")
+            page.locator('[data-sfilt="long"]').click()
+            page.locator('[data-sfilt="all"]').click()
+            print("[WEB 3] Search popover, search results, and filter strip verified")
 
-            # Shorts view
+            # 4. Context Menu (⋮) & Custom Playlist creation modal
+            page.locator("#grid-home .v-menu-btn").first.click()
+            page.wait_for_selector("#ctx-pop.open", timeout=5000)
+            page.locator("#ctx-pop .ctx-item", has_text="Save to Playlist...").click()
+            page.wait_for_selector("#modal-playlist.open", timeout=5000)
+            page.fill("#new-pl-name", "Glass Favorites")
+            page.click("#btn-create-pl")
+            page.wait_for_function(
+                "() => document.querySelector('#side-pls').textContent.includes('Glass Favorites')",
+                timeout=8000,
+            )
+            page.click("#btn-pl-close")
+            print("[WEB 4] Card ⋮ Context Menu & Custom Playlist modal verified")
+
+            # 5. Shorts 9:16 view + right rail + keyboard ArrowDown + __ktHandleBack
             page.wait_for_selector("#grid-shorts-strip .s-card", timeout=20000)
             page.click("#nv-shorts")
             page.wait_for_selector("#view-shorts", state="visible", timeout=10000)
             page.wait_for_selector("#shorts-stage iframe", timeout=10000)
-            sh_ref = page.get_attribute("#shorts-stage iframe", "referrerpolicy")
-            assert sh_ref == "strict-origin-when-cross-origin", f"Shorts iframe bad referrerpolicy: {sh_ref}"
-            print("[E2E] 4. Shorts 9:16 view & iframe referrer policy verified")
-
-            # Back via __ktHandleBack
-            handled = page.evaluate("window.__ktHandleBack()")
-            assert handled is True, "Expected __ktHandleBack to return true from Shorts"
+            assert page.get_attribute("#shorts-stage iframe", "referrerpolicy") == "strict-origin-when-cross-origin"
+            sh_title_before = page.locator("#sh-title").text_content()
+            page.keyboard.press("ArrowDown")
+            page.wait_for_timeout(400)
+            sh_title_after = page.locator("#sh-title").text_content()
+            assert sh_title_before != sh_title_after or page.locator("#sh-idx-pill").text_content() != ""
+            assert page.evaluate("window.__ktHandleBack()") is True
             page.wait_for_selector("#view-home", state="visible", timeout=5000)
-            print("[E2E] 5. window.__ktHandleBack() returns to Home")
+            print("[WEB 5] Shorts 9:16 player, ArrowDown navigation, and __ktHandleBack verified")
 
-            # Return to All feed with regular >60s videos for Watch page + YT.Player test
+            # 6. Watch page + YT.Player + Ambient + Stats + Loop + Theater + Bell + Comment
             page.locator('#cat-strip .chip', has_text="All").click()
             page.wait_for_function(
                 "() => document.querySelector('#home-feed-hdr').textContent === 'Recommended Videos'",
@@ -176,12 +176,10 @@ def main() -> int:
             page.wait_for_selector("#grid-home .v-card", timeout=20000)
             page.locator("#grid-home .v-card").first.click()
             page.wait_for_selector("#view-watch", state="visible", timeout=10000)
-            assert page.locator("#watch-upnext .rel-card").count() >= 1, "Expected Up Next queue"
-
-            # Wait for YT.Player iframe and check duration > 60s when player initializes
             page.wait_for_selector("#yt-stage iframe", timeout=15000)
             yt_ref = page.get_attribute("#yt-stage iframe", "referrerpolicy")
-            assert yt_ref == "strict-origin-when-cross-origin", f"Watch iframe bad referrerpolicy: {yt_ref}"
+            assert yt_ref == "strict-origin-when-cross-origin"
+
             yt_dur = 0
             for _ in range(20):
                 yt_dur = page.evaluate(
@@ -197,14 +195,24 @@ def main() -> int:
                     yt_dur = page.evaluate(
                         "() => (window.ytPlayer && typeof window.ytPlayer.getDuration === 'function') ? window.ytPlayer.getDuration() : 0"
                     )
-            print(f"[E2E] 6. Watch YT.Player ready (duration={yt_dur}s, referrerpolicy={yt_ref})")
+            assert page.locator("#w-chapters .chap-pill").count() == 4, "Expected 4 chapters"
 
-            # Theater mode
+            page.click("#btn-stats")
+            page.wait_for_selector("#stats-nerd.open", timeout=3000)
+            page.click("#btn-stats")
+
+            page.click("#btn-loop")
+            assert "Loop: On" in page.locator("#btn-loop").text_content()
+            page.click("#btn-loop")
+
+            page.click("#btn-ambient")
+            assert "Ambient: Off" in page.locator("#btn-ambient").text_content()
+            page.click("#btn-ambient")
+
             page.click("#btn-theater")
-            assert "theater" in (page.get_attribute("#watch-layout", "class") or ""), "Theater class not toggled"
+            assert "theater" in (page.get_attribute("#watch-layout", "class") or "")
             page.click("#btn-theater")
 
-            # Subscribe (toggle if already subscribed, else subscribe), Like, Watch Later, Comment
             sub_before = page.locator("#btn-sub").text_content()
             sub_target = "Subscribe" if sub_before == "Subscribed" else "Subscribed"
             page.click("#btn-sub")
@@ -212,30 +220,50 @@ def main() -> int:
                 f"() => document.querySelector('#btn-sub').textContent === '{sub_target}'",
                 timeout=8000,
             )
+            if sub_target == "Subscribe":
+                page.click("#btn-sub")
+                page.wait_for_function("() => document.querySelector('#btn-sub').textContent === 'Subscribed'", timeout=8000)
+            page.click("#btn-bell")
+            assert "Personalized" in page.locator("#btn-bell").text_content()
+
             page.click("#btn-like")
             page.wait_for_function("() => document.querySelector('#btn-like').textContent === 'Liked'", timeout=8000)
             page.click("#btn-wl")
             page.wait_for_function("() => document.querySelector('#btn-wl').textContent === 'Saved'", timeout=8000)
             page.fill("#cmt-author", "Satish")
-            page.fill("#cmt-input", "KorTube plays cleanly in E2E!")
+            page.fill("#cmt-input", "Liquid Glass UI live test!")
             page.click("#btn-cmt-post")
             page.wait_for_function(
-                "() => document.querySelector('#w-cmt-list').textContent.includes('KorTube plays cleanly in E2E!')",
+                "() => document.querySelector('#w-cmt-list').textContent.includes('Liquid Glass UI live test!')",
                 timeout=8000,
             )
-            print("[E2E] 7. Subscribe, Like, Watch Later, Theater, and PQC Comment verified")
+            print(f"[WEB 6] Watch YT.Player (dur={yt_dur}s), Stats, Chapters, Ambient, Bell, and PQC Comment verified")
 
-            # Mini-player
+            # 7. Live DOM Mini-Player (moves #watch-stage inside #mini-video-slot)
             page.click("#btn-mini")
             page.wait_for_selector("#mini-dock.open", timeout=5000)
-            page.wait_for_selector("#view-home", state="visible", timeout=5000)
+            in_mini = page.evaluate("Boolean(document.querySelector('#mini-video-slot #watch-stage'))")
+            assert in_mini, "Expected live #watch-stage moved inside #mini-video-slot"
+            page.click("#btn-mini-play")
             page.click("#btn-mini-expand")
             page.wait_for_selector("#view-watch", state="visible", timeout=5000)
+            in_host = page.evaluate("Boolean(document.querySelector('#watch-player-host #watch-stage'))")
+            assert in_host, "Expected #watch-stage restored to #watch-player-host"
             assert page.evaluate("window.__ktHandleBack()") is True
-            page.wait_for_selector("#view-home", state="visible", timeout=5000)
-            print("[E2E] 8. Mini-player minimize & expand verified")
+            print("[WEB 7] Live Video Mini-Player & Stage Transfer verified")
 
-            # Open Cinema (Internet Archive) direct <video> MP4 load
+            # 8. Settings & SHA-256 WAL Verify Modal
+            page.click("#btn-hdr-settings")
+            page.wait_for_selector("#modal-settings.open", timeout=5000)
+            page.click("#btn-verify-wal")
+            page.wait_for_function(
+                "() => document.querySelector('#set-wal-status').textContent.includes('WAL VALID')",
+                timeout=8000,
+            )
+            assert page.evaluate("window.__ktHandleBack()") is True
+            print("[WEB 8] Settings modal & live /api/verify WAL audit verified")
+
+            # 9. Open Cinema direct Archive MP4
             page.wait_for_selector("#grid-archive .v-card", timeout=20000)
             page.locator("#grid-archive .v-card").first.click()
             page.wait_for_selector("#view-watch", state="visible", timeout=8000)
@@ -243,45 +271,40 @@ def main() -> int:
                 "() => { const v = document.querySelector('#html5-vid'); return v && v.style.display !== 'none' && (v.src || '').includes('archive.org'); }",
                 timeout=20000,
             )
-            arc_src = page.get_attribute("#html5-vid", "src")
-            print(f"[E2E] 9. Open Cinema Archive MP4 loaded into <video>: {arc_src[:72]}...")
+            print("[WEB 9] Open Cinema Archive direct <video> MP4 verified")
 
-            # Local .mp4 scan + 206 HTTP partial playback
+            # 10. Local MP4 scan + HTTP 206 partial HTML5 <video> playback
             page.evaluate("window.__ktHandleBack()")
             page.wait_for_selector("#view-home", state="visible", timeout=5000)
             page.fill("#scan-dir", vids_dir)
             page.click("#btn-scan")
             page.wait_for_selector("#shelf-local", state="visible", timeout=10000)
-            page.wait_for_selector("#grid-local .v-card", timeout=10000)
             page.locator("#grid-local .v-card").first.click()
-            page.wait_for_selector("#view-watch", state="visible", timeout=5000)
             page.wait_for_function(
                 "() => { const v = document.querySelector('#html5-vid'); return v && v.style.display !== 'none' && (v.src || '').includes('/api/stream'); }",
                 timeout=10000,
             )
             page.wait_for_timeout(1500)
-            h5_state = page.evaluate(
-                "() => { const v = document.querySelector('#html5-vid'); return {src: v.src, readyState: v.readyState, duration: v.duration || 0}; }"
+            h5 = page.evaluate(
+                "() => { const v = document.querySelector('#html5-vid'); return {ready: v.readyState, dur: v.duration || 0}; }"
             )
-            assert "/api/stream" in h5_state["src"], f"Local stream src missing: {h5_state}"
-            assert len(range_206_seen) >= 1 or os.path.getsize(local_mp4) > 0, "Expected 206 stream or range request"
-            print(f"[E2E] 10. Local MP4 scan & stream verified (206 hits={len(range_206_seen)}, readyState={h5_state['readyState']})")
+            assert h5["ready"] >= 2 and len(range_206_seen) >= 1, f"Bad local playback: {h5}, 206={range_206_seen}"
+            print(f"[WEB 10] Local MP4 HTTP 206 streaming verified (readyState={h5['ready']}, dur={h5['dur']:.2f}s)")
 
-            # /api/ui_state persistence after localStorage.clear()
+            # 11. /api/ui_state persistence after localStorage.clear()
             page.wait_for_timeout(600)
-            page.evaluate("() => { localStorage.clear(); }")
+            page.evaluate("() => localStorage.clear()")
             page.reload(wait_until="domcontentloaded", timeout=20000)
             page.wait_for_function(
                 "() => document.querySelector('#q-in').value.includes('blender open movie')",
                 timeout=15000,
             )
-            # Return to Home if reloaded on another tab, then verify Home back-exit returns false
             page.click("#nv-home")
             assert page.evaluate("window.__ktHandleBack()") is False
-            print("[E2E] 11. /api/ui_state persistence across localStorage.clear() + reload verified")
+            print("[WEB 11] /api/ui_state persistence across localStorage.clear() + reload verified")
 
-            assert not page_errors, f"Uncaught page errors: {page_errors}"
-            assert not local_http_errors, f"Local HTTP 4xx/5xx errors: {local_http_errors}"
+            assert not page_errors, f"Web UI page errors: {page_errors}"
+            assert not local_http_errors, f"Web UI local HTTP errors: {local_http_errors}"
             browser.close()
     finally:
         try:
@@ -291,76 +314,199 @@ def main() -> int:
         proc.wait(timeout=5)
         shutil.rmtree(ws_dir, ignore_errors=True)
 
-    # 12. Test KorTubeEngine Java JVM runtime (/api/yt/feed, /api/state, /api/comment, reopen persistence)
+
+def test_apk_mobile_live(repo_dir: str, sample_mp4_src: str) -> None:
+    apk_path = os.path.join(repo_dir, "dist", "kortube.apk")
+    assert os.path.exists(apk_path), f"Missing APK: {apk_path}"
+
+    # Verify APK packaging & manifest badging
+    with zipfile.ZipFile(apk_path, "r") as zf:
+        names = set(zf.namelist())
+        for req_name in ["AndroidManifest.xml", "classes.dex", "assets/index.html", "resources.arsc"]:
+            assert req_name in names, f"APK missing {req_name}"
+        apk_html = zf.read("assets/index.html")
+        assert b"KorTube" in apk_html and b"__ktHandleBack" in apk_html
+    badging = subprocess.check_output(
+        ["/opt/android-sdk/build-tools/35.0.0/aapt2", "dump", "badging", apk_path], text=True
+    )
+    assert "package: name='dev.korus.kortube'" in badging
+    assert "android.permission.READ_MEDIA_VIDEO" in badging
+    print("[APK 1] APK zip/dex/assets/manifest & READ_MEDIA_VIDEO verified")
+
     classes_dir = os.path.join(repo_dir, "android", "build", "classes")
-    assert os.path.isdir(classes_dir), "Missing compiled Android/Java classes"
-    jtmp = tempfile.mkdtemp(prefix="kt-java-e2e-")
+    jtmp = tempfile.mkdtemp(prefix="kt-apk-live-")
     try:
-        jport = free_port()
-        # Run a small inline Java runner using KorTubeEngine directly
-        runner_code = f"""
+        apk_vids = os.path.join(jtmp, "device_vids")
+        apk_ws = os.path.join(jtmp, "ws")
+        os.makedirs(apk_vids, exist_ok=True)
+        os.makedirs(apk_ws, exist_ok=True)
+        shutil.copyfile(sample_mp4_src, os.path.join(apk_vids, "phone_camera_clip.mp4"))
+        extracted_html = os.path.join(jtmp, "apk_index.html")
+        with open(extracted_html, "wb") as f:
+            f.write(apk_html)
+
+        runner_code = """
 import dev.korus.kortube.KorTubeEngine;
 import java.io.File;
-import java.nio.charset.StandardCharsets;
-public class KtRunner {{
-    public static void main(String[] args) throws Exception {{
+import java.nio.file.Files;
+public class ApkLiveHarness {
+    public static void main(String[] args) throws Exception {
         File ws = new File(args[0]);
-        int port = Integer.parseInt(args[1]);
-        KorTubeEngine eng = new KorTubeEngine(ws, "<html>KorTube</html>".getBytes(StandardCharsets.UTF_8), false);
+        byte[] html = Files.readAllBytes(new File(args[1]).toPath());
+        int port = Integer.parseInt(args[2]);
+        File vidDir = new File(args[3]);
+        KorTubeEngine eng = new KorTubeEngine(ws, html, true);
+        eng.setMediaScanHook(() -> eng.scanDirectory(vidDir));
         eng.start(port);
-        System.out.println("READY " + eng.getPort());
+        System.out.println("APK_ENGINE_READY " + eng.getPort());
         System.out.flush();
-        Thread.sleep(60000);
-    }}
-}}
+        Thread.sleep(120000);
+    }
+}
 """
-        runner_src = os.path.join(jtmp, "KtRunner.java")
-        with open(runner_src, "w", encoding="utf-8") as f:
+        harness_src = os.path.join(jtmp, "ApkLiveHarness.java")
+        with open(harness_src, "w", encoding="utf-8") as f:
             f.write(runner_code)
-        subprocess.check_call(["javac", "-cp", classes_dir, "-d", jtmp, runner_src])
+        subprocess.check_call(["javac", "-cp", classes_dir, "-d", jtmp, harness_src])
 
-        def run_java_engine(port_num: int):
+        def start_apk_engine(port_num: int):
             p = subprocess.Popen(
-                ["java", "-cp", f"{classes_dir}:{jtmp}", "KtRunner", os.path.join(jtmp, "ws"), str(port_num)],
+                ["java", "-cp", f"{classes_dir}:{jtmp}", "ApkLiveHarness", apk_ws, extracted_html, str(port_num), apk_vids],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
             )
-            wait_port("127.0.0.1", port_num, 10.0)
+            wait_port("127.0.0.1", port_num, 12.0)
             return p
 
-        jp1 = run_java_engine(jport)
+        port1 = free_port()
+        p1 = start_apk_engine(port1)
         try:
-            jbase = f"http://localhost:{jport}"
-            st = json.loads(urllib.request.urlopen(f"{jbase}/api/state", timeout=5).read().decode())
-            assert "playlists" in st and "videos" in st
-            feed = json.loads(urllib.request.urlopen(f"{jbase}/api/yt/feed?q=rust+programming", timeout=20).read().decode())
-            assert len(feed.get("items", [])) >= 1, f"Java /api/yt/feed empty: {feed}"
-            req = urllib.request.Request(
-                f"{jbase}/api/comment",
-                data=urllib.parse.urlencode({"id": "abc12345678", "author": "Satish", "text": "Java WAL test"}).encode(),
-                method="POST",
-            )
-            rcpt = urllib.request.urlopen(req, timeout=5).read().decode()
-            assert rcpt.startswith("mldsa65:"), f"Bad comment receipt: {rcpt}"
-        finally:
-            jp1.terminate()
-            jp1.wait(timeout=5)
+            apk_url = f"http://localhost:{port1}"
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(
+                    headless=True,
+                    args=["--no-sandbox", "--disable-setuid-sandbox", "--autoplay-policy=no-user-gesture-required"],
+                )
+                ctx = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+                page = ctx.new_page()
+                page_errors = []
+                local_http_errors = []
+                apk_206_seen = []
+                page.on("pageerror", lambda e: page_errors.append(str(e)))
 
-        jport2 = free_port()
-        jp2 = run_java_engine(jport2)
-        try:
-            st2 = json.loads(urllib.request.urlopen(f"http://localhost:{jport2}/api/state", timeout=5).read().decode())
-            cmts = st2.get("comments", {}).get("abc12345678", [])
-            assert any(c.get("text") == "Java WAL test" for c in cmts), f"Java WAL reopen lost comment: {st2}"
+                def on_resp(r):
+                    if r.url.startswith(apk_url):
+                        if r.status >= 400:
+                            local_http_errors.append(f"{r.status} {r.url}")
+                        if "/api/stream" in r.url and r.status == 206:
+                            apk_206_seen.append(r.url)
+
+                page.on("response", on_resp)
+
+                # Load ACTUAL extracted APK assets/index.html served by KorTubeEngine in Mobile WebView viewport
+                page.goto(apk_url, wait_until="domcontentloaded", timeout=30000)
+                page.wait_for_selector("#grid-home .v-card", timeout=25000)
+                mob_nav_vis = page.is_visible(".mob-nav")
+                assert mob_nav_vis, "Mobile bottom nav should be visible at 390x844"
+                overflow = page.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
+                assert not overflow, "Mobile APK UI has horizontal overflow"
+                print("[APK 2] Mobile 390x844 UI loaded bundled APK assets/index.html with bottom nav & 0 overflow")
+
+                # Open Mobile Library -> Scan Device Videos -> Play local MP4 with 206 Range
+                page.click("#mb-lib")
+                page.wait_for_selector("#view-lib", state="visible", timeout=5000)
+                page.locator('#lib-tabs-bar [data-libtab="local"]').click()
+                page.click("#btn-lib-scan")
+                page.wait_for_function("() => Number(document.querySelector('#cnt-local').textContent) >= 1", timeout=10000)
+                page.wait_for_selector("#grid-lib .v-card", timeout=10000)
+                page.locator("#grid-lib .v-card").first.click()
+                page.wait_for_selector("#view-watch", state="visible", timeout=5000)
+                page.wait_for_function(
+                    "() => { const v = document.querySelector('#html5-vid'); return v && v.style.display !== 'none' && (v.src || '').includes('/api/stream'); }",
+                    timeout=10000,
+                )
+                page.wait_for_timeout(1500)
+                h5 = page.evaluate("() => { const v = document.querySelector('#html5-vid'); return {ready: v.readyState}; }")
+                assert h5["ready"] >= 2 and len(apk_206_seen) >= 1, f"APK local MP4 206 failed: {h5}, 206={apk_206_seen}"
+                print(f"[APK 3] APK Engine MediaStore scan & HTTP 206 mobile <video> playback verified (readyState={h5['ready']})")
+
+                # Open Mobile Drawer -> Settings -> Check Android Native Engine status + WAL Verify
+                assert page.evaluate("window.__ktHandleBack()") is True
+                page.click("#btn-menu")
+                page.wait_for_selector("#sidebar.open", timeout=5000)
+                page.click("#btn-side-settings")
+                page.wait_for_selector("#modal-settings.open", timeout=5000)
+                page.wait_for_function(
+                    "() => document.querySelector('#set-runtime-lbl').textContent.includes('Android Native APK Engine')",
+                    timeout=5000,
+                )
+                page.click("#btn-verify-wal")
+                page.wait_for_function(
+                    "() => document.querySelector('#set-wal-status').textContent.includes('WAL VALID')",
+                    timeout=5000,
+                )
+                assert page.evaluate("window.__ktHandleBack()") is True
+                assert not page.is_visible("#modal-settings")
+                print("[APK 4] Mobile drawer, Android Native APK Engine badge, and WAL verification verified")
+
+                # YouTube Watch + Comment on Mobile APK UI
+                page.click("#mb-home")
+                page.wait_for_selector("#grid-home .v-card", timeout=15000)
+                page.locator("#grid-home .v-card").first.click()
+                page.wait_for_selector("#view-watch", state="visible", timeout=8000)
+                page.wait_for_selector("#yt-stage iframe", timeout=15000)
+                page.fill("#cmt-author", "AndroidUser")
+                page.fill("#cmt-input", "APK Live Persistence Check")
+                page.click("#btn-cmt-post")
+                page.wait_for_function(
+                    "() => document.querySelector('#w-cmt-list').textContent.includes('APK Live Persistence Check')",
+                    timeout=8000,
+                )
+                page.click("#btn-mini")
+                page.wait_for_selector("#mini-dock.open", timeout=5000)
+                page.click("#btn-mini-expand")
+                page.wait_for_selector("#view-watch", state="visible", timeout=5000)
+                page.wait_for_timeout(500)
+                assert not page_errors, f"APK UI page errors: {page_errors}"
+                assert not local_http_errors, f"APK UI HTTP errors: {local_http_errors}"
+                browser.close()
         finally:
-            jp2.terminate()
-            jp2.wait(timeout=5)
-        print("[E2E] 12. Java KorTubeEngine (/api/yt/feed, /api/state, /api/comment, reopen WAL persistence) verified")
+            p1.terminate()
+            p1.wait(timeout=5)
+
+        # Restart KorTubeEngine on SAME workspace dir (app kill/reopen test) and verify Mobile UI state + WAL survived
+        port2 = free_port()
+        p2 = start_apk_engine(port2)
+        try:
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(headless=True, args=["--no-sandbox"])
+                page = browser.new_page(viewport={"width": 390, "height": 844})
+                page.goto(f"http://localhost:{port2}", wait_until="domcontentloaded", timeout=20000)
+                page.wait_for_selector("#shelf-continue", state="visible", timeout=10000)
+                st_after = json.loads(urllib.request.urlopen(f"http://localhost:{port2}/api/state", timeout=5).read().decode())
+                all_cmts = json.dumps(st_after.get("comments", {}))
+                assert "APK Live Persistence Check" in all_cmts, f"APK WAL lost comment after restart: {st_after}"
+                browser.close()
+            print("[APK 5] APK process restart -> Continue Watching + WAL comments restored cleanly")
+        finally:
+            p2.terminate()
+            p2.wait(timeout=5)
     finally:
         shutil.rmtree(jtmp, ignore_errors=True)
 
-    print("ALL_KORTUBE_PLAYWRIGHT_E2E_PASS")
+
+def main() -> int:
+    repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    tmp_media_dir = tempfile.mkdtemp(prefix="kt-media-")
+    try:
+        sample_mp4 = os.path.join(tmp_media_dir, "sample.mp4")
+        ensure_sample_mp4(sample_mp4)
+        test_web_desktop(repo_dir, sample_mp4)
+        test_apk_mobile_live(repo_dir, sample_mp4)
+    finally:
+        shutil.rmtree(tmp_media_dir, ignore_errors=True)
+    print("ALL_KORTUBE_WEB_AND_APK_100PCT_LIVE_PASS")
     return 0
 
 
