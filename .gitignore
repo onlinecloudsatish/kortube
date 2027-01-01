@@ -1,0 +1,7 @@
+target/
+dist/
+android/build/
+android/assets/
+.kortube/
+*.wal
+ui_state.json

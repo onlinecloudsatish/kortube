@@ -1,0 +1,367 @@
+package dev.korus.kortube;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.res.AssetFileDescriptor;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.MediaStore;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+
+public class MainActivity extends Activity {
+
+    private static final int REQ_MEDIA_VIDEO = 7901;
+
+    private FrameLayout rootLayout;
+    private WebView webView;
+    private View customVideoView;
+    private WebChromeClient.CustomViewCallback customViewCallback;
+
+    private KorTubeEngine engine;
+    private int currentPort = 17900;
+    private OnBackInvokedCallback backCallback;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().setStatusBarColor(Color.parseColor("#0f0f0f"));
+        getWindow().setNavigationBarColor(Color.parseColor("#0f0f0f"));
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
+
+        rootLayout = new FrameLayout(this);
+        rootLayout.setBackgroundColor(Color.parseColor("#0f0f0f"));
+        setContentView(rootLayout);
+
+        byte[] htmlBytes = loadAssetBytes("index.html");
+        engine = new KorTubeEngine(getFilesDir(), htmlBytes, true);
+        engine.setMediaScanHook(this::scanMediaStoreVideos);
+        engine.setStreamOpener(this::openContentStream);
+
+        try {
+            currentPort = engine.start(17900);
+        } catch (IOException e) {
+            currentPort = 17900;
+        }
+
+        setupWebView();
+        ensureVideoPermissionAndScan();
+        registerModernBackCallback();
+    }
+
+    private void setupWebView() {
+        WebView wv = new WebView(this);
+        wv.setBackgroundColor(Color.parseColor("#0f0f0f"));
+        WebSettings s = wv.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(true);
+        s.setLoadWithOverviewMode(true);
+        s.setUseWideViewPort(true);
+        s.setSupportZoom(false);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        s.setUserAgentString(s.getUserAgentString().replace("; wv)", ")"));
+
+        wv.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
+                if (req != null && req.isForMainFrame() && view != null) {
+                    view.postDelayed(() -> {
+                        if (webView != null) {
+                            webView.loadUrl("http://localhost:" + currentPort + "/");
+                        }
+                    }, 400);
+                }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                if (view != null) {
+                    rootLayout.removeView(view);
+                    try { view.destroy(); } catch (Throwable ignored) {}
+                }
+                webView = null;
+                setupWebView();
+                return true;
+            }
+        });
+
+        wv.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onShowCustomView(View view, CustomViewCallback callback) {
+                if (customVideoView != null) {
+                    if (callback != null) callback.onCustomViewHidden();
+                    return;
+                }
+                customVideoView = view;
+                customViewCallback = callback;
+                if (webView != null) webView.setVisibility(View.GONE);
+                rootLayout.addView(customVideoView, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                getWindow().getDecorView().setSystemUiVisibility(
+                        View.SYSTEM_UI_FLAG_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            }
+
+            @Override
+            public void onHideCustomView() {
+                exitCustomFullscreen();
+            }
+        });
+
+        webView = wv;
+        rootLayout.addView(wv, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        wv.loadUrl("http://localhost:" + currentPort + "/");
+    }
+
+    private void exitCustomFullscreen() {
+        if (customVideoView == null) return;
+        rootLayout.removeView(customVideoView);
+        customVideoView = null;
+        if (customViewCallback != null) {
+            try { customViewCallback.onCustomViewHidden(); } catch (Throwable ignored) {}
+            customViewCallback = null;
+        }
+        if (webView != null) webView.setVisibility(View.VISIBLE);
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+    }
+
+    private void registerModernBackCallback() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            backCallback = this::handleBackNavigation;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        handleBackNavigation();
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            handleBackNavigation();
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    private void handleBackNavigation() {
+        if (customVideoView != null) {
+            exitCustomFullscreen();
+            return;
+        }
+        if (webView == null) {
+            finish();
+            return;
+        }
+        webView.evaluateJavascript(
+                "(function(){return window.__ktHandleBack?window.__ktHandleBack():false;})()",
+                value -> {
+                    if ("true".equals(value)) {
+                        return;
+                    }
+                    if (webView != null && webView.canGoBack()) {
+                        webView.goBack();
+                    } else {
+                        finish();
+                    }
+                });
+    }
+
+    private void ensureVideoPermissionAndScan() {
+        String perm = Build.VERSION.SDK_INT >= 33
+                ? Manifest.permission.READ_MEDIA_VIDEO
+                : Manifest.permission.READ_EXTERNAL_STORAGE;
+        if (checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED) {
+            new Thread(this::scanMediaStoreVideos, "kortube-scan").start();
+        } else {
+            requestPermissions(new String[]{perm}, REQ_MEDIA_VIDEO);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_MEDIA_VIDEO && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            new Thread(this::scanMediaStoreVideos, "kortube-scan").start();
+        }
+    }
+
+    private int scanMediaStoreVideos() {
+        String perm = Build.VERSION.SDK_INT >= 33
+                ? Manifest.permission.READ_MEDIA_VIDEO
+                : Manifest.permission.READ_EXTERNAL_STORAGE;
+        if (checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
+            return 0;
+        }
+        int added = 0;
+        ContentResolver cr = getContentResolver();
+        String[] proj = {
+                MediaStore.Video.Media._ID,
+                MediaStore.Video.Media.TITLE,
+                MediaStore.Video.Media.DISPLAY_NAME,
+                MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
+                MediaStore.Video.Media.MIME_TYPE,
+                MediaStore.Video.Media.SIZE,
+                MediaStore.Video.Media.DURATION
+        };
+        try (Cursor c = cr.query(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                proj,
+                null,
+                null,
+                MediaStore.Video.Media.DATE_ADDED + " DESC"
+        )) {
+            if (c != null) {
+                int iId = c.getColumnIndex(MediaStore.Video.Media._ID);
+                int iTitle = c.getColumnIndex(MediaStore.Video.Media.TITLE);
+                int iName = c.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME);
+                int iBucket = c.getColumnIndex(MediaStore.Video.Media.BUCKET_DISPLAY_NAME);
+                int iMime = c.getColumnIndex(MediaStore.Video.Media.MIME_TYPE);
+                int iSize = c.getColumnIndex(MediaStore.Video.Media.SIZE);
+                int iDur = c.getColumnIndex(MediaStore.Video.Media.DURATION);
+                while (c.moveToNext() && added < 200) {
+                    long vidId = iId >= 0 ? c.getLong(iId) : 0L;
+                    if (vidId <= 0L) continue;
+                    Uri itemUri = Uri.withAppendedPath(
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI, Long.toString(vidId));
+                    String title = iTitle >= 0 ? c.getString(iTitle) : null;
+                    if (title == null || title.trim().isEmpty()) {
+                        title = iName >= 0 ? c.getString(iName) : "Device Video";
+                    }
+                    String bucket = iBucket >= 0 ? c.getString(iBucket) : "Device";
+                    String mime = iMime >= 0 ? c.getString(iMime) : "video/mp4";
+                    String codec = mimeToCodec(mime);
+                    long sz = iSize >= 0 ? c.getLong(iSize) : 0L;
+                    long dur = iDur >= 0 ? c.getLong(iDur) : 0L;
+                    engine.addMediaStoreVideo(
+                            itemUri.toString(),
+                            title,
+                            bucket,
+                            bucket,
+                            codec,
+                            sz,
+                            dur);
+                    added++;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return added;
+    }
+
+    private KorTubeEngine.StreamData openContentStream(String uriStr) throws IOException {
+        Uri uri = Uri.parse(uriStr);
+        ContentResolver cr = getContentResolver();
+        String mime = cr.getType(uri);
+        AssetFileDescriptor afd = cr.openAssetFileDescriptor(uri, "r");
+        if (afd != null) {
+            long len = afd.getLength();
+            FileInputStream fis = afd.createInputStream();
+            return new KorTubeEngine.StreamData(fis, len, mime != null ? mime : "video/mp4", afd);
+        }
+        InputStream is = cr.openInputStream(uri);
+        if (is == null) throw new IOException("Cannot open content URI");
+        return new KorTubeEngine.StreamData(is, -1L, mime != null ? mime : "video/mp4", is);
+    }
+
+    private static String mimeToCodec(String mime) {
+        if (mime == null) return "MP4";
+        String low = mime.toLowerCase();
+        if (low.contains("webm")) return "WEBM";
+        if (low.contains("matroska")) return "MKV";
+        if (low.contains("quicktime")) return "MOV";
+        if (low.contains("ogg")) return "OGV";
+        return "MP4";
+    }
+
+    private byte[] loadAssetBytes(String name) {
+        try (InputStream is = getAssets().open(name)) {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) >= 0) baos.write(buf, 0, n);
+            return baos.toByteArray();
+        } catch (IOException e) {
+            return "<!doctype html><html><body>KorTube asset missing</body></html>"
+                    .getBytes(StandardCharsets.UTF_8);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) {
+            webView.onResume();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        if (webView != null) {
+            webView.onPause();
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
+            try {
+                getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
+            } catch (Throwable ignored) {}
+            backCallback = null;
+        }
+        if (webView != null) {
+            try {
+                rootLayout.removeView(webView);
+                webView.destroy();
+            } catch (Throwable ignored) {}
+            webView = null;
+        }
+        if (engine != null) {
+            engine.stop();
+            engine = null;
+        }
+        super.onDestroy();
+    }
+}

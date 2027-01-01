@@ -1,0 +1,12 @@
+[package]
+name = "kortube"
+version = "0.1.0"
+edition = "2021"
+description = "KorTube — Ultra-Light YouTube Alternative & 4K/MP4/Embed Video Platform in Korus + pure-Rust std"
+license = "MIT"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
