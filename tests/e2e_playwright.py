@@ -156,7 +156,7 @@ def test_web_desktop(repo_dir: str, sample_mp4_src: str) -> None:
             # 5. Switch back to All -> Shorts shelf visible -> Shorts 9:16 view + keyboard ArrowDown + __ktHandleBack
             page.locator('#cat-strip .chip', has_text="All").click()
             page.wait_for_function(
-                "() => document.querySelector('#home-feed-hdr').textContent === 'Recommended Videos'",
+                "() => document.querySelector('#home-feed-hdr').textContent.startsWith('Recommended')",
                 timeout=20000,
             )
             page.wait_for_selector("#grid-shorts-strip .s-card", timeout=20000)
@@ -307,6 +307,140 @@ def test_web_desktop(repo_dir: str, sample_mp4_src: str) -> None:
             assert page.evaluate("window.__ktHandleBack()") is False
             print("[WEB 11] /api/ui_state persistence across localStorage.clear() + reload verified")
 
+            # 12. Scroll + Browser Back & Forward ("backs work, front work") + Scroll Restoration
+            if page.is_visible("#btn-exit-search"):
+                page.click("#btn-exit-search")
+            elif page.is_visible("#btn-clear-q"):
+                page.click("#btn-clear-q")
+            page.wait_for_selector("#grid-home .v-card", timeout=15000)
+            page.evaluate("() => { const s = document.querySelector('#main-scroll'); s.scrollTop = 340; }")
+            page.wait_for_timeout(120)
+            page.locator("#grid-home .v-card").first.click()
+            page.wait_for_selector("#view-watch", state="visible", timeout=8000)
+            page.go_back()
+            page.wait_for_selector("#view-home", state="visible", timeout=8000)
+            restored_y = page.evaluate("() => document.querySelector('#main-scroll').scrollTop")
+            assert restored_y >= 200, f"Expected home scroll restored >=200, got {restored_y}"
+            page.go_forward()
+            page.wait_for_selector("#view-watch", state="visible", timeout=8000)
+            page.click("#btn-mini-close") if page.is_visible("#mini-dock") else None
+            page.evaluate("() => window.__ktHandleBack()")
+            page.wait_for_selector("#view-home", state="visible", timeout=5000)
+            if page.is_visible("#mini-dock"):
+                page.click("#btn-mini-close")
+            print(f"[WEB 12] Scroll restoration (y={restored_y}px), browser Back & Forward navigation verified")
+
+            # 13. Signed-in Profile DB Isolation & Telugu Comedy / Video Song Recommendations + Autocomplete
+            page.click("#btn-auth")
+            page.wait_for_selector("#modal-auth.open", timeout=5000)
+            page.click("#tab-auth-reg")
+            page.fill("#auth-user", "satish_telugu")
+            page.fill("#auth-disp", "Satish Telugu")
+            page.fill("#auth-pass", "telugu123")
+            page.click("#btn-auth-submit")
+            page.wait_for_function(
+                "() => document.querySelector('#auth-lbl').textContent.includes('Satish Telugu')",
+                timeout=8000,
+            )
+            page.wait_for_selector("#personalized-banner", state="visible", timeout=8000)
+            fresh_cards = page.locator("#grid-home .v-card").count()
+            assert fresh_cards == 0, f"Fresh signed-in user should show 0 personalized cards before first watch, got {fresh_cards}"
+
+            page.fill("#q-in", "telugu stand up comedy")
+            page.click("#btn-search")
+            page.wait_for_selector("#grid-home .v-card", timeout=20000)
+            page.locator("#grid-home .v-card").first.click()
+            page.wait_for_selector("#view-watch", state="visible", timeout=8000)
+            page.click("#btn-wl")
+            page.wait_for_function("() => document.querySelector('#btn-wl').textContent === 'Saved'", timeout=8000)
+            # Verify Up Next updates with recommendations and taste is Telugu
+            page.wait_for_function(
+                "() => document.querySelectorAll('#watch-upnext .rel-card').length >= 1",
+                timeout=15000,
+            )
+            tok_a = page.evaluate("() => localStorage.getItem('kt_auth_tok') || ''")
+            assert tok_a, "Expected auth token persisted in localStorage"
+            me_a = json.loads(urllib.request.urlopen(urllib.request.Request(f"{base_url}/api/auth/me", headers={"X-KorTube-Token": tok_a}), timeout=5).read().decode())
+            assert me_a["taste"]["lang"] == "telugu", f"Expected telugu taste detected, got: {me_a}"
+
+            # Check Search Autocomplete / Suggestions shows Telugu taste suggestions
+            page.click("#nv-home")
+            page.wait_for_selector("#view-home", state="visible", timeout=5000)
+            page.wait_for_selector("#grid-home .v-card", timeout=20000)
+            assert "Telugu" in page.locator("#personalized-banner").text_content(), "Expected Telugu personalized banner on Home"
+            page.focus("#q-in")
+            page.fill("#q-in", "comedy")
+            page.wait_for_selector("#search-pop.open .sp-item", timeout=8000)
+            sug_txt = page.locator("#search-pop").text_content().lower()
+            assert "telugu" in sug_txt, f"Expected Telugu autocomplete suggestions, got: {sug_txt}"
+            page.click("#btn-clear-q")
+
+            # Sign out -> create isolated User B -> verify empty History & Watch Later -> Sign back in User A
+            page.click("#btn-auth")
+            page.wait_for_selector("#btn-auth-logout", state="visible", timeout=5000)
+            page.click("#btn-auth-logout")
+            page.wait_for_function("() => document.querySelector('#auth-lbl').textContent === 'Sign In'", timeout=8000)
+
+            page.click("#btn-auth")
+            page.click("#tab-auth-reg")
+            page.fill("#auth-user", "kiran_b")
+            page.fill("#auth-disp", "Kiran B")
+            page.fill("#auth-pass", "kiran123")
+            page.click("#btn-auth-submit")
+            page.wait_for_function("() => document.querySelector('#auth-lbl').textContent.includes('Kiran B')", timeout=8000)
+            page.click("#nv-lib")
+            page.wait_for_selector("#view-lib", state="visible", timeout=5000)
+            assert page.locator("#cnt-hist").text_content().strip() == "0", "User B leaked User A history"
+            assert page.locator("#cnt-wl").text_content().strip() == "0", "User B leaked User A Watch Later"
+
+            # Re-login User A -> DB history & Watch Later restored
+            page.click("#btn-auth")
+            page.click("#btn-auth-logout")
+            page.wait_for_function("() => document.querySelector('#auth-lbl').textContent === 'Sign In'", timeout=8000)
+            page.click("#btn-auth")
+            page.click("#tab-auth-login")
+            page.fill("#auth-user", "satish_telugu")
+            page.fill("#auth-pass", "telugu123")
+            page.click("#btn-auth-submit")
+            page.wait_for_function("() => document.querySelector('#auth-lbl').textContent.includes('Satish Telugu')", timeout=8000)
+            page.click("#nv-lib")
+            page.wait_for_function("() => Number(document.querySelector('#cnt-hist').textContent) >= 1 && Number(document.querySelector('#cnt-wl').textContent) >= 1", timeout=8000)
+            page.click("#nv-home")
+            print("[WEB 13] Signed-in DB isolation, fresh 0-card gate, Telugu comedy/song taste, autocomplete & persistence verified")
+
+            # 14. Multi-Screen Matrix (6", 6.2"-6.5", 6.7" Phones + 24"-32" TV + 1280x800 Projector + 55" TV + 65"-75" 4K TV + D-Pad nav)
+            viewports = [
+                ("Phone 6.0\"", 360, 780, False),
+                ("Phone 6.2-6.5\"", 390, 844, False),
+                ("Phone 6.7\"", 430, 932, False),
+                ("TV 24-32\"", 1280, 720, True),
+                ("Projector 16:10", 1280, 800, True),
+                ("TV 55\" 1080p", 1920, 1080, True),
+                ("TV 65-75\" 4K", 3840, 2160, True),
+            ]
+            for label, vw, vh, want_tv in viewports:
+                page.set_viewport_size({"width": vw, "height": vh})
+                if want_tv and not page.evaluate("document.body.classList.contains('tv-mode')"):
+                    page.click("#btn-tv-mode")
+                elif not want_tv and page.evaluate("document.body.classList.contains('tv-mode')"):
+                    page.evaluate("() => { document.body.classList.remove('tv-mode'); localStorage.setItem('kt_tv_mode','0'); }")
+                page.wait_for_timeout(120)
+                ov = page.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
+                assert ov <= 1, f"Horizontal overflow on {label} ({vw}x{vh}): {ov}px"
+                if vw >= 2560:
+                    cols = page.evaluate("() => getComputedStyle(document.querySelector('#grid-home')).gridTemplateColumns.split(' ').length")
+                    assert cols >= 5, f"Expected >=5 grid columns on 4K TV ({vw}x{vh}), got {cols}"
+                if label == "Projector 16:10":
+                    page.locator("#grid-home .v-card").first.focus()
+                    page.keyboard.press("ArrowRight")
+                    focused_is_card = page.evaluate("() => Boolean(document.activeElement && document.activeElement.classList.contains('v-card'))")
+                    assert focused_is_card, "Expected D-Pad ArrowRight to move focus cleanly between cards in Projector/TV mode"
+                    page.keyboard.press("Enter")
+                    page.wait_for_selector("#view-watch", state="visible", timeout=8000)
+                    page.evaluate("() => window.__ktHandleBack()")
+                    page.wait_for_selector("#view-home", state="visible", timeout=5000)
+            print("[WEB 14] All 7 screen classes (6.0\"-6.7\" Phones, 24\"-75\" TVs, Projector + D-Pad nav) passed with 0 overflow")
+
             assert not page_errors, f"Web UI page errors: {page_errors}"
             assert not local_http_errors, f"Web UI local HTTP errors: {local_http_errors}"
             browser.close()
@@ -329,14 +463,16 @@ def test_apk_mobile_live(repo_dir: str, sample_mp4_src: str) -> None:
         for req_name in ["AndroidManifest.xml", "classes.dex", "assets/index.html", "resources.arsc"]:
             assert req_name in names, f"APK missing {req_name}"
         apk_html = zf.read("assets/index.html")
-        assert b"KorTube" in apk_html and b"__ktHandleBack" in apk_html
+        assert b"KorTube" in apk_html and b"__ktHandleBack" in apk_html and b"btn-auth" in apk_html
     badging = subprocess.check_output(
         ["/opt/android-sdk/build-tools/35.0.0/aapt2", "dump", "badging", apk_path], text=True
     )
     assert "package: name='dev.korus.kortube'" in badging
+    assert "versionCode='2'" in badging and "versionName='0.2.0'" in badging, f"Expected v0.2.0 in badging:\n{badging}"
     assert "launchable-activity: name='dev.korus.kortube.MainActivity'" in badging, f"Missing launchable-activity in badging:\n{badging}"
+    assert "leanback-launchable-activity: name='dev.korus.kortube.MainActivity'" in badging, f"Missing TV Leanback launcher in badging:\n{badging}"
     assert "android.permission.READ_MEDIA_VIDEO" in badging
-    print("[APK 1] APK zip/dex/assets/manifest, launchable-activity, & READ_MEDIA_VIDEO verified")
+    print("[APK 1] APK v0.2.0 zip/dex/assets/manifest, launchable-activity, Leanback TV & READ_MEDIA_VIDEO verified")
 
     classes_dir = os.path.join(repo_dir, "android", "build", "classes")
     jtmp = tempfile.mkdtemp(prefix="kt-apk-live-")
@@ -435,7 +571,7 @@ public class ApkLiveHarness {
                 for hs in ["#shelf-continue", "#shelf-shorts", "#shelf-archive", "#shelf-local"]:
                     assert not page.is_visible(hs), f"Mobile search should hide {hs}"
                 page.click("#btn-exit-search")
-                page.wait_for_function("() => document.querySelector('#home-feed-hdr').textContent === 'Recommended Videos'", timeout=15000)
+                page.wait_for_function("() => document.querySelector('#home-feed-hdr').textContent.startsWith('Recommended')", timeout=15000)
                 print("[APK 2b] Mobile full-width Search UI & clean search results verified")
 
                 # Open Mobile Library -> Scan Device Videos -> Play local MP4 with 206 Range
@@ -518,11 +654,18 @@ public class ApkLiveHarness {
                 page = browser.new_page(viewport={"width": 390, "height": 844})
                 page.goto(f"http://localhost:{port2}", wait_until="domcontentloaded", timeout=20000)
                 page.wait_for_selector("#shelf-continue", state="visible", timeout=10000)
+                # Verify 6" phone width (360x780) & Android TV (?tv=1 at 1920x1080) on extracted APK UI
+                page.set_viewport_size({"width": 360, "height": 780})
+                assert page.evaluate("() => document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+                tv_page = browser.new_page(viewport={"width": 1920, "height": 1080})
+                tv_page.goto(f"http://localhost:{port2}/?tv=1", wait_until="domcontentloaded", timeout=20000)
+                tv_page.wait_for_function("() => document.body.classList.contains('tv-mode')", timeout=8000)
+                assert tv_page.evaluate("() => document.documentElement.scrollWidth <= document.documentElement.clientWidth")
                 st_after = json.loads(urllib.request.urlopen(f"http://localhost:{port2}/api/state", timeout=5).read().decode())
                 all_cmts = json.dumps(st_after.get("comments", {}))
                 assert "APK Live Persistence Check" in all_cmts, f"APK WAL lost comment after restart: {st_after}"
                 browser.close()
-            print("[APK 5] APK process restart -> Continue Watching + WAL comments restored cleanly")
+            print("[APK 5] APK restart WAL restore + 6\" phone + Android TV (?tv=1 10ft mode) verified")
         finally:
             p2.terminate()
             p2.wait(timeout=5)

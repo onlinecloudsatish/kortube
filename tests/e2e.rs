@@ -129,3 +129,145 @@ fn e2e_kortube_video_range_wal_subscriptions_comments_and_mcp() {
     let _ = fs::remove_dir_all(&ws);
     let _ = fs::remove_dir_all(&media);
 }
+
+fn spawn_kortube_ui(bin: &str, ws: &PathBuf) -> (std::process::Child, String) {
+    let mut child = Command::new(bin)
+        .args(["ui", "--dir", ws.to_str().unwrap(), "--listen", "127.0.0.1:0"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let slot = Arc::new(Mutex::new(String::new()));
+    let reader = std::io::BufReader::new(child.stdout.take().unwrap());
+    let slot_c = Arc::clone(&slot);
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        for line in reader.lines().map_while(Result::ok) {
+            if let Some(a) = line.strip_prefix("KORTUBE_UI_LISTENING ") {
+                *slot_c.lock().unwrap() = a.trim().to_string();
+                break;
+            }
+        }
+    });
+    let mut addr = String::new();
+    for _ in 0..80 {
+        let g = slot.lock().unwrap().clone();
+        if !g.is_empty() {
+            addr = g;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(!addr.is_empty(), "server failed to bind");
+    (child, addr)
+}
+
+fn extract_json_str(raw: &str, key: &str) -> String {
+    let pat = format!("\"{key}\":\"");
+    if let Some(p) = raw.find(&pat) {
+        let rest = &raw[p + pat.len()..];
+        if let Some(e) = rest.find('"') {
+            return rest[..e].to_string();
+        }
+    }
+    String::new()
+}
+
+#[test]
+fn e2e_kortube_auth_db_isolation_and_telugu_recommendations() {
+    let ws = tmp_dir("auth_ws");
+    let bin = env!("CARGO_BIN_EXE_kortube");
+    let (mut c1, addr1) = spawn_kortube_ui(bin, &ws);
+
+    let reg_a = "username=satish&password=secret12&display_name=Satish+K";
+    let r_a = http_req(
+        &addr1,
+        &format!(
+            "POST /api/auth/register HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{reg_a}",
+            reg_a.len()
+        ),
+    );
+    assert!(r_a.contains("\"ok\":true"), "register A failed: {r_a}");
+    let tok_a = extract_json_str(&r_a, "token");
+    assert!(!tok_a.is_empty());
+
+    let reg_b = "username=kiran&password=secret12&display_name=Kiran";
+    let r_b = http_req(
+        &addr1,
+        &format!(
+            "POST /api/auth/register HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{reg_b}",
+            reg_b.len()
+        ),
+    );
+    let tok_b = extract_json_str(&r_b, "token");
+    assert!(!tok_b.is_empty());
+
+    // Fresh profile before watching has personalized:false
+    let rec_fresh = http_req(
+        &addr1,
+        &format!("GET /api/recommendations?mode=home HTTP/1.1\r\nHost: localhost\r\nX-KorTube-Token: {tok_a}\r\n\r\n"),
+    );
+    assert!(rec_fresh.contains("\"personalized\":false"), "expected unpersonalized fresh user: {rec_fresh}");
+
+    // User A watches Telugu Stand Up Comedy + likes + Watch Later
+    let w1 = "id=telCom99&title=Best+Telugu+Stand+Up+Comedy+Live+Show&channel=Hyderabad+Comedy+Club&dur=14:20&kind=yt&progress_sec=65";
+    let rw = http_req(
+        &addr1,
+        &format!(
+            "POST /api/watch HTTP/1.1\r\nHost: localhost\r\nX-KorTube-Token: {tok_a}\r\nContent-Length: {}\r\n\r\n{w1}",
+            w1.len()
+        ),
+    );
+    assert!(rw.contains("200 OK"));
+    let pl = "name=Watch+Later&id=telCom99&action=add";
+    let _ = http_req(
+        &addr1,
+        &format!(
+            "POST /api/playlist HTTP/1.1\r\nHost: localhost\r\nX-KorTube-Token: {tok_a}\r\nContent-Length: {}\r\n\r\n{pl}",
+            pl.len()
+        ),
+    );
+
+    let me_a = http_req(
+        &addr1,
+        &format!("GET /api/auth/me HTTP/1.1\r\nHost: localhost\r\nX-KorTube-Token: {tok_a}\r\n\r\n"),
+    );
+    assert!(me_a.contains("\"lang\":\"telugu\"") && me_a.contains("\"genre\":\"stand up comedy\""), "bad taste A: {me_a}");
+
+    let sug_a = http_req(
+        &addr1,
+        &format!("GET /api/suggestions?q=comedy HTTP/1.1\r\nHost: localhost\r\nX-KorTube-Token: {tok_a}\r\n\r\n"),
+    );
+    assert!(sug_a.to_ascii_lowercase().contains("telugu comedy"), "suggestions missing telugu context: {sug_a}");
+
+    // User B stays completely isolated from User A
+    let st_b = http_req(
+        &addr1,
+        &format!("GET /api/state HTTP/1.1\r\nHost: localhost\r\nX-KorTube-Token: {tok_b}\r\n\r\n"),
+    );
+    assert!(!st_b.contains("telCom99") && !st_b.contains("Hyderabad Comedy"), "DB leaked A->B: {st_b}");
+
+    let _ = http_req(&addr1, "GET /shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let _ = c1.wait();
+
+    // Restart server and verify User A login + persistent WAL DB across reboot
+    let (mut c2, addr2) = spawn_kortube_ui(bin, &ws);
+    let login_a = "username=satish&password=secret12";
+    let r_log = http_req(
+        &addr2,
+        &format!(
+            "POST /api/auth/login HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{login_a}",
+            login_a.len()
+        ),
+    );
+    assert!(r_log.contains("\"ok\":true"), "relogin failed: {r_log}");
+    let tok_a2 = extract_json_str(&r_log, "token");
+    let st_a2 = http_req(
+        &addr2,
+        &format!("GET /api/state HTTP/1.1\r\nHost: localhost\r\nX-KorTube-Token: {tok_a2}\r\n\r\n"),
+    );
+    assert!(st_a2.contains("telCom99") && st_a2.contains("\"top_lang\":\"telugu\""), "lost A DB on restart: {st_a2}");
+
+    let _ = http_req(&addr2, "GET /shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let _ = c2.wait();
+    let _ = fs::remove_dir_all(&ws);
+}

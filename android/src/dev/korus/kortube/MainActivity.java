@@ -94,9 +94,20 @@ public class MainActivity extends Activity {
         registerModernBackCallback();
     }
 
+    private boolean isTvDevice() {
+        try {
+            android.app.UiModeManager um = (android.app.UiModeManager) getSystemService(UI_MODE_SERVICE);
+            return um != null && um.getCurrentModeType() == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private void setupWebView() {
         WebView wv = new WebView(this);
         wv.setBackgroundColor(Color.parseColor("#070709"));
+        wv.setFocusable(true);
+        wv.setFocusableInTouchMode(true);
         WebSettings s = wv.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -167,7 +178,8 @@ public class MainActivity extends Activity {
         rootLayout.addView(wv, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        wv.loadUrl("http://localhost:" + currentPort + "/");
+        wv.requestFocus();
+        wv.loadUrl("http://localhost:" + currentPort + (isTvDevice() ? "/?tv=1" : "/"));
     }
 
     private void exitCustomFullscreen() {
@@ -203,6 +215,24 @@ public class MainActivity extends Activity {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
             handleBackNavigation();
             return true;
+        }
+        if (webView != null) {
+            String mediaAct = null;
+            if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY || keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE) {
+                mediaAct = "play_pause";
+            } else if (keyCode == KeyEvent.KEYCODE_MEDIA_NEXT) {
+                mediaAct = "next";
+            } else if (keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
+                mediaAct = "prev";
+            } else if (keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
+                mediaAct = "ff";
+            } else if (keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) {
+                mediaAct = "rw";
+            }
+            if (mediaAct != null) {
+                webView.evaluateJavascript("window.__ktMediaKey&&window.__ktMediaKey('" + mediaAct + "')", null);
+                return true;
+            }
         }
         return super.onKeyDown(keyCode, event);
     }

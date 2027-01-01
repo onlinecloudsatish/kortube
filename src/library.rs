@@ -61,6 +61,9 @@ pub struct TubeState {
     pub comments: BTreeMap<String, Vec<VideoComment>>,
     pub history: Vec<WatchEntry>,
     pub vault_blobs: BTreeMap<String, String>,
+    pub lang_scores: BTreeMap<String, u64>,
+    pub genre_scores: BTreeMap<String, u64>,
+    pub recent_queries: Vec<String>,
     pub pqc_pk: Vec<u8>,
     pub pqc_sk: Vec<u8>,
 }
@@ -182,10 +185,21 @@ impl TubeState {
             comments: BTreeMap::new(),
             history: Vec::new(),
             vault_blobs: BTreeMap::new(),
+            lang_scores: BTreeMap::new(),
+            genre_scores: BTreeMap::new(),
+            recent_queries: Vec::new(),
             pqc_pk: pk.to_vec(),
             pqc_sk: sk.to_vec(),
         };
         st.replay_wal()?;
+        Ok(st)
+    }
+
+    pub fn open_user(ws_dir: &Path) -> Result<Self, String> {
+        let mut st = Self::open(ws_dir)?;
+        if st.seq == 0 {
+            st.subscriptions.clear();
+        }
         Ok(st)
     }
 
@@ -336,13 +350,15 @@ impl TubeState {
             }
             "WATCH" if fields.len() >= 7 => {
                 let vid = fields[0].clone();
+                let title = fields[1].clone();
+                let channel = fields[2].clone();
                 self.history.retain(|h| h.video_id != vid);
                 self.history.insert(
                     0,
                     WatchEntry {
                         video_id: vid,
-                        title: fields[1].clone(),
-                        channel: fields[2].clone(),
+                        title: title.clone(),
+                        channel: channel.clone(),
                         thumb: fields[3].clone(),
                         dur: fields[4].clone(),
                         kind: fields[5].clone(),
@@ -350,6 +366,30 @@ impl TubeState {
                     },
                 );
                 self.history.truncate(80);
+                let (lang, genre) = extract_taste_signals(&title, &channel, "");
+                if !lang.is_empty() {
+                    *self.lang_scores.entry(lang).or_insert(0) += 5;
+                }
+                if !genre.is_empty() {
+                    *self.genre_scores.entry(genre).or_insert(0) += 5;
+                }
+            }
+            "TASTE" if fields.len() >= 4 => {
+                let lang = fields[0].trim().to_ascii_lowercase();
+                let genre = fields[1].trim().to_ascii_lowercase();
+                let qtxt = fields[2].trim().to_string();
+                let wt: u64 = fields[3].parse().unwrap_or(3).max(1);
+                if !lang.is_empty() {
+                    *self.lang_scores.entry(lang).or_insert(0) += wt;
+                }
+                if !genre.is_empty() {
+                    *self.genre_scores.entry(genre).or_insert(0) += wt;
+                }
+                if !qtxt.is_empty() {
+                    self.recent_queries.retain(|x| !x.eq_ignore_ascii_case(&qtxt));
+                    self.recent_queries.insert(0, qtxt);
+                    self.recent_queries.truncate(20);
+                }
             }
             "VAULT_SET" if fields.len() >= 2 => {
                 self.vault_blobs.insert(fields[0].clone(), fields[1].clone());
@@ -478,3 +518,376 @@ pub fn verify_wal_ledger(ws_dir: &Path) -> Result<(u64, String), String> {
     }
     Ok((seq, head))
 }
+
+pub fn extract_taste_signals(title: &str, channel: &str, query_hint: &str) -> (String, String) {
+    let combo = format!("{title} {channel} {query_hint}");
+    let low = combo.to_ascii_lowercase();
+
+    let has_telugu_script = combo.chars().any(|c| ('\u{0C00}'..='\u{0C7F}').contains(&c));
+    let has_hindi_script = combo.chars().any(|c| ('\u{0900}'..='\u{097F}').contains(&c));
+    let has_tamil_script = combo.chars().any(|c| ('\u{0B80}'..='\u{0BFF}').contains(&c));
+
+    let lang = if has_telugu_script
+        || [
+            "telugu", "tollywood", "hyderabad", "jabardasth", "etv", "aha ",
+            "aditya music", "lahari", "mango music", "sreeleela", "prabhas",
+            "mahesh babu", "allu arjun", "jr ntr", "ram charan", "pawan kalyan",
+            "sid sriram", "thaman", "devi sri prasad", "viva harsha", "phanumanthu",
+            "suman tv", "maa tv", "t-series telugu", "sony music south", "devara",
+            "pushpa", "kalki", "game changer", "og telugu", "sankranthiki",
+        ]
+        .iter()
+        .any(|k| low.contains(k))
+    {
+        "telugu"
+    } else if has_hindi_script
+        || ["hindi", "bollywood", "mumbai", "kapil sharma", "zakir khan", "arijit", "t-series", "punjabi"]
+            .iter()
+            .any(|k| low.contains(k))
+    {
+        "hindi"
+    } else if has_tamil_script
+        || ["tamil", "kollywood", "chennai", "thalapathy", "rajinikanth"].iter().any(|k| low.contains(k))
+    {
+        "tamil"
+    } else if ["english", "hollywood", "freecodecamp", "veritasium", "fireship", "blender", "nasa", "ted"]
+        .iter()
+        .any(|k| low.contains(k))
+    {
+        "english"
+    } else {
+        ""
+    };
+
+    let genre = if [
+        "stand up", "standup", "stand-up", "comedy", "comedian", "jabardasth",
+        "jokes", "roast", "skit", "improv", "funny",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+    {
+        "stand up comedy"
+    } else if [
+        "video song", "full video song", "lyrical", "4k song", "promo song",
+        "item song", "dance song", "melody", "romantic song", "song",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+        && !low.contains("audio")
+        && !low.contains("jukebox")
+    {
+        "video songs"
+    } else if [
+        "audio", "jukebox", "bgm", "ost", "soundtrack", "lofi", "mp3",
+        "full album", "audio track", "tracks", "playlist",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+    {
+        "audio tracks"
+    } else if ["trailer", "teaser", "glimpse", "full movie", "cinema"]
+        .iter()
+        .any(|k| low.contains(k))
+    {
+        "movies"
+    } else if [
+        "rust", "python", "programming", "coding", "tutorial", "linux",
+        "developer", "system design", "software", "tech",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+    {
+        "tech coding"
+    } else if ["gameplay", "walkthrough", "gaming", "esports", "ps5"]
+        .iter()
+        .any(|k| low.contains(k))
+    {
+        "gaming"
+    } else if ["documentary", "science", "space", "physics", "history"]
+        .iter()
+        .any(|k| low.contains(k))
+    {
+        "documentary"
+    } else {
+        ""
+    };
+
+    (lang.to_string(), genre.to_string())
+}
+
+pub fn build_recommendation_query(lang: &str, genre: &str, mode: &str) -> String {
+    let l = lang.trim();
+    let g = genre.trim();
+    if !l.is_empty() && !g.is_empty() {
+        match g {
+            "stand up comedy" => format!("{l} stand up comedy latest shows"),
+            "video songs" => format!("{l} new video songs 4k 2026"),
+            "audio tracks" => format!("{l} audio songs jukebox tracks"),
+            "movies" => format!("{l} new movie trailers 2026"),
+            _ => format!("{l} {g} trending 2026"),
+        }
+    } else if !l.is_empty() {
+        if mode == "upnext" {
+            format!("{l} trending videos 2026")
+        } else {
+            format!("{l} trending video songs comedy 2026")
+        }
+    } else if !g.is_empty() {
+        match g {
+            "stand up comedy" => "stand up comedy latest 2026".into(),
+            "video songs" => "new video songs 4k 2026".into(),
+            "audio tracks" => "audio songs jukebox tracks".into(),
+            _ => format!("{g} trending 2026"),
+        }
+    } else {
+        "trending tech documentary music 2026".into()
+    }
+}
+
+pub fn taste_suggestion_chips(lang: &str, genre: &str) -> Vec<String> {
+    if lang == "telugu" {
+        let mut v = vec![
+            "Telugu Video Songs".into(),
+            "Telugu Audio Tracks".into(),
+            "Telugu Stand-up Comedy".into(),
+            "Telugu Movie Trailers".into(),
+            "Telugu Trending".into(),
+        ];
+        if genre == "stand up comedy" {
+            v.swap(0, 2);
+        } else if genre == "audio tracks" {
+            v.swap(0, 1);
+        }
+        v
+    } else if lang == "hindi" {
+        vec![
+            "Hindi Video Songs".into(),
+            "Hindi Audio Jukebox".into(),
+            "Hindi Stand-up Comedy".into(),
+            "Bollywood Trailers".into(),
+        ]
+    } else {
+        vec![
+            "Trending".into(),
+            "Video Songs".into(),
+            "Stand-up Comedy".into(),
+            "Audio Tracks".into(),
+            "Tech & Coding".into(),
+        ]
+    }
+}
+
+impl TubeState {
+    pub fn top_taste(&self) -> (String, String) {
+        let top_lang = self
+            .lang_scores
+            .iter()
+            .max_by_key(|(_, v)| *v)
+            .map(|(k, _)| k.clone())
+            .unwrap_or_default();
+        let top_genre = self
+            .genre_scores
+            .iter()
+            .max_by_key(|(_, v)| *v)
+            .map(|(k, _)| k.clone())
+            .unwrap_or_default();
+        (top_lang, top_genre)
+    }
+
+    pub fn record_taste(&mut self, title: &str, channel: &str, query: &str, weight: u64) {
+        let (lang, genre) = extract_taste_signals(title, channel, query);
+        if !lang.is_empty() || !genre.is_empty() || !query.trim().is_empty() {
+            let _ = self.append_op(
+                "TASTE",
+                &[lang, genre, query.trim().to_string(), weight.to_string()],
+            );
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct UserAccount {
+    pub username: String,
+    pub display_name: String,
+    pub salt_hex: String,
+    pub pw_hash_hex: String,
+}
+
+pub struct UserRegistry {
+    pub ws_dir: std::path::PathBuf,
+    pub users: BTreeMap<String, UserAccount>,
+    pub session_secret: [u8; 32],
+}
+
+pub fn sanitize_username(raw: &str) -> String {
+    raw.trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(32)
+        .collect()
+}
+
+fn stretch_password(salt_hex: &str, pw: &str) -> String {
+    let mut cur = sha256(format!("{salt_hex}:{pw}:kortube-auth-v1").as_bytes());
+    for round in 0..1000u32 {
+        let mut buf = Vec::with_capacity(64);
+        buf.extend_from_slice(&cur);
+        buf.extend_from_slice(&round.to_le_bytes());
+        buf.extend_from_slice(salt_hex.as_bytes());
+        cur = sha256(&buf);
+    }
+    hex_encode(&cur)
+}
+
+impl UserRegistry {
+    pub fn open(ws_dir: &Path) -> Result<Self, String> {
+        fs::create_dir_all(ws_dir).map_err(|e| format!("create auth dir: {e}"))?;
+        let key_path = ws_dir.join("auth_secret.key");
+        let secret = if let Ok(bytes) = fs::read(&key_path) {
+            if bytes.len() == 32 {
+                bytes.try_into().unwrap()
+            } else {
+                sha256(&bytes)
+            }
+        } else {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(123456789);
+            let s = sha256(format!("kortube-secret:{now}:{}", ws_dir.display()).as_bytes());
+            let _ = fs::write(&key_path, s);
+            s
+        };
+        let mut reg = Self {
+            ws_dir: ws_dir.to_path_buf(),
+            users: BTreeMap::new(),
+            session_secret: secret,
+        };
+        reg.load()?;
+        Ok(reg)
+    }
+
+    fn db_path(&self) -> std::path::PathBuf {
+        self.ws_dir.join("users.wal")
+    }
+
+    fn load(&mut self) -> Result<(), String> {
+        let p = self.db_path();
+        if !p.exists() {
+            return Ok(());
+        }
+        let raw = fs::read_to_string(&p).map_err(|e| format!("read users db: {e}"))?;
+        for line in raw.lines() {
+            let t = line.trim();
+            if t.is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = t.split('|').collect();
+            if parts.len() >= 5 && parts[0] == "USER" {
+                let uname = sanitize_username(parts[1]);
+                let disp = b64u_dec(parts[2])
+                    .map(|b| String::from_utf8_lossy(&b).to_string())
+                    .unwrap_or_else(|_| uname.clone());
+                if !uname.is_empty() {
+                    self.users.insert(
+                        uname.clone(),
+                        UserAccount {
+                            username: uname,
+                            display_name: disp,
+                            salt_hex: parts[3].to_string(),
+                            pw_hash_hex: parts[4].to_string(),
+                        },
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn sign_token(&self, username: &str) -> String {
+        let mut m = Vec::with_capacity(64);
+        m.extend_from_slice(&self.session_secret);
+        m.extend_from_slice(b":");
+        m.extend_from_slice(username.as_bytes());
+        let sig = hex_encode(&sha256(&m));
+        format!("{username}.{}", &sig[..32])
+    }
+
+    pub fn verify_token(&self, tok: &str) -> Option<&UserAccount> {
+        let (uname, sig_part) = tok.trim().split_once('.')?;
+        let clean = sanitize_username(uname);
+        let acc = self.users.get(&clean)?;
+        let expected = self.sign_token(&clean);
+        let (_, exp_sig) = expected.split_once('.')?;
+        if sig_part == exp_sig {
+            Some(acc)
+        } else {
+            None
+        }
+    }
+
+    pub fn register(&mut self, username: &str, password: &str, display_name: &str) -> Result<(UserAccount, String), String> {
+        let uname = sanitize_username(username);
+        if uname.len() < 2 {
+            return Err("Username must be at least 2 characters".into());
+        }
+        if password.len() < 4 {
+            return Err("Password must be at least 4 characters".into());
+        }
+        if self.users.contains_key(&uname) {
+            return Err("Account already exists; sign in instead".into());
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(999);
+        let salt_hex = hex_encode(&sha256(format!("salt:{uname}:{now}").as_bytes()))[..24].to_string();
+        let pw_hash_hex = stretch_password(&salt_hex, password);
+        let disp = if display_name.trim().is_empty() {
+            uname.clone()
+        } else {
+            display_name.trim().to_string()
+        };
+        let line = format!(
+            "USER|{}|{}|{}|{}\n",
+            uname,
+            b64u_enc(disp.as_bytes()),
+            salt_hex,
+            pw_hash_hex
+        );
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.db_path())
+            .map_err(|e| format!("open users db: {e}"))?;
+        f.write_all(line.as_bytes()).map_err(|e| format!("write users db: {e}"))?;
+        f.sync_all().map_err(|e| format!("fsync users db: {e}"))?;
+
+        let acc = UserAccount {
+            username: uname.clone(),
+            display_name: disp,
+            salt_hex,
+            pw_hash_hex,
+        };
+        self.users.insert(uname.clone(), acc.clone());
+        let _ = TubeState::open_user(&self.ws_dir.join("users").join(&uname));
+        let tok = self.sign_token(&uname);
+        Ok((acc, tok))
+    }
+
+    pub fn login(&self, username: &str, password: &str) -> Result<(UserAccount, String), String> {
+        let uname = sanitize_username(username);
+        let acc = self
+            .users
+            .get(&uname)
+            .ok_or_else(|| "Account not found".to_string())?;
+        let calc = stretch_password(&acc.salt_hex, password);
+        if calc != acc.pw_hash_hex {
+            return Err("Incorrect password".into());
+        }
+        let tok = self.sign_token(&uname);
+        Ok((acc.clone(), tok))
+    }
+}
+

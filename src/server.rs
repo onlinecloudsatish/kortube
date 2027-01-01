@@ -1,9 +1,12 @@
-use crate::library::{json_esc, verify_wal_ledger, TubeState};
+use crate::library::{
+    build_recommendation_query, extract_taste_signals, json_esc, taste_suggestion_chips,
+    verify_wal_ledger, TubeState, UserAccount, UserRegistry,
+};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -66,14 +69,39 @@ fn parse_form_kv(body: &str) -> BTreeMap<String, String> {
 }
 
 fn write_resp(stream: &mut TcpStream, status: &str, ctype: &str, body: &str) {
+    write_resp_cookie(stream, status, ctype, body, None);
+}
+
+fn write_resp_cookie(
+    stream: &mut TcpStream,
+    status: &str,
+    ctype: &str,
+    body: &str,
+    set_cookie: Option<&str>,
+) {
     let bytes = body.as_bytes();
+    let ck = match set_cookie {
+        Some(c) if !c.is_empty() => format!("Set-Cookie: {c}\r\n"),
+        _ => String::new(),
+    };
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nReferrer-Policy: strict-origin-when-cross-origin\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\n{ck}Referrer-Policy: strict-origin-when-cross-origin\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         bytes.len()
     );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(bytes);
     let _ = stream.flush();
+}
+
+fn extract_cookie_tok(cookie_hdr: &str) -> String {
+    for part in cookie_hdr.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            if k.trim() == "kt_tok" {
+                return v.trim().to_string();
+            }
+        }
+    }
+    String::new()
 }
 
 fn json_unescape(raw: &str) -> String {
@@ -199,13 +227,172 @@ fn parse_yt_cards(html: &str) -> Vec<YtCard> {
     cards
 }
 
+fn fetch_yt_feed(term: &str, shorts_only: bool, local_port: u16) -> Vec<YtCard> {
+    let api_url = ["https", "://www.youtube.com/results?search_query=", &pct_enc(term)].join("");
+    let out = std::process::Command::new("curl")
+        .args(["-sS", "-m", "8", "-A", "Mozilla/5.0", &api_url])
+        .output();
+    let mut raw_cards = Vec::new();
+    if let Ok(o) = out {
+        if o.status.success() {
+            let html = String::from_utf8_lossy(&o.stdout);
+            raw_cards = parse_yt_cards(&html);
+        }
+    }
+    if shorts_only {
+        let s_cards: Vec<YtCard> = raw_cards.iter().filter(|c| c.is_short).cloned().collect();
+        if !s_cards.is_empty() {
+            raw_cards = s_cards;
+        }
+    }
+    raw_cards.truncate(14);
+    let ref_url = format!("http://localhost:{local_port}/");
+    let handles: Vec<_> = raw_cards
+        .iter()
+        .cloned()
+        .map(|card| {
+            let r_u = ref_url.clone();
+            std::thread::spawn(move || {
+                let eurl = ["https", "://www.youtube.com/embed/", &card.id].join("");
+                let ok = std::process::Command::new("curl")
+                    .args(["-sS", "-m", "6", "-A", "Mozilla/5.0", "-e", &r_u, &eurl])
+                    .output()
+                    .ok()
+                    .map(|eo| {
+                        if !eo.status.success() {
+                            return false;
+                        }
+                        let eh = String::from_utf8_lossy(&eo.stdout);
+                        !eh.contains("UNPLAYABLE")
+                            && (eh.contains("playableInEmbed\\\":true")
+                                || eh.contains("playableInEmbed\":true"))
+                    })
+                    .unwrap_or(false);
+                (card, ok)
+            })
+        })
+        .collect();
+    let mut verified = Vec::new();
+    for h in handles {
+        if let Ok((c, ok)) = h.join() {
+            if ok {
+                verified.push(c);
+            }
+        }
+    }
+    if verified.is_empty() {
+        verified = raw_cards.into_iter().take(10).collect();
+    }
+    verified
+}
+
+fn cards_to_json(cards: &[YtCard]) -> String {
+    let items: Vec<String> = cards
+        .iter()
+        .map(|c| {
+            let thumb = format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", c.id);
+            format!(
+                "{{\"id\":\"{}\",\"title\":\"{}\",\"channel\":\"{}\",\"views\":\"{}\",\"published\":\"{}\",\"dur\":\"{}\",\"isShort\":{},\"thumb\":\"{}\",\"kind\":\"yt\"}}",
+                json_esc(&c.id),
+                json_esc(&c.title),
+                json_esc(&c.channel),
+                json_esc(&c.views),
+                json_esc(&c.published),
+                json_esc(&c.dur),
+                c.is_short,
+                json_esc(&thumb)
+            )
+        })
+        .collect();
+    items.join(",")
+}
+
+fn parse_suggest_json(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some((_, after_outer)) = raw.split_once('[') else { return out };
+    let Some((_, after_inner)) = after_outer.split_once('[') else { return out };
+    let mut in_q = false;
+    let mut esc = false;
+    let mut cur = String::new();
+    for ch in after_inner.chars() {
+        if !in_q {
+            if ch == ']' {
+                break;
+            } else if ch == '"' {
+                in_q = true;
+                cur.clear();
+            }
+        } else if esc {
+            cur.push('\\');
+            cur.push(ch);
+            esc = false;
+        } else if ch == '\\' {
+            esc = true;
+        } else if ch == '"' {
+            in_q = false;
+            let dec = json_unescape(&cur);
+            if !dec.trim().is_empty() {
+                out.push(dec);
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    out
+}
+
+struct TubeHub {
+    ws_dir: PathBuf,
+    registry: Mutex<UserRegistry>,
+    guest: Arc<Mutex<TubeState>>,
+    users: Mutex<BTreeMap<String, Arc<Mutex<TubeState>>>>,
+}
+
+impl TubeHub {
+    fn open(ws_dir: &Path) -> Result<Self, String> {
+        let guest = Arc::new(Mutex::new(TubeState::open(ws_dir)?));
+        let registry = Mutex::new(UserRegistry::open(ws_dir)?);
+        Ok(Self {
+            ws_dir: ws_dir.to_path_buf(),
+            registry,
+            guest,
+            users: Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    fn user_state(&self, username: &str) -> Arc<Mutex<TubeState>> {
+        let mut map = self.users.lock().unwrap();
+        if let Some(arc) = map.get(username) {
+            return Arc::clone(arc);
+        }
+        let u_dir = self.ws_dir.join("users").join(username);
+        let st = TubeState::open_user(&u_dir).unwrap_or_else(|_| {
+            TubeState::open(&self.ws_dir).expect("fallback guest state")
+        });
+        let arc = Arc::new(Mutex::new(st));
+        map.insert(username.to_string(), Arc::clone(&arc));
+        arc
+    }
+
+    fn resolve(&self, token: &str) -> (Option<UserAccount>, PathBuf, Arc<Mutex<TubeState>>) {
+        if !token.is_empty() {
+            let acc_opt = self.registry.lock().unwrap().verify_token(token).cloned();
+            if let Some(acc) = acc_opt {
+                let u_dir = self.ws_dir.join("users").join(&acc.username);
+                let arc = self.user_state(&acc.username);
+                return (Some(acc), u_dir, arc);
+            }
+        }
+        (None, self.ws_dir.clone(), Arc::clone(&self.guest))
+    }
+}
+
 pub fn serve_http_ui(
     ws_dir: &Path,
     listen_addr: &str,
     on_listen: Option<Arc<Mutex<Option<String>>>>,
 ) -> Result<(), String> {
-    let st = TubeState::open(ws_dir)?;
-    let shared = Arc::new(Mutex::new(st));
+    let hub = Arc::new(TubeHub::open(ws_dir)?);
     let listener = TcpListener::bind(listen_addr)
         .map_err(|e| format!("kortube ui bind `{listen_addr}` failed: {e}"))?;
     let _ = listener.set_nonblocking(true);
@@ -225,8 +412,7 @@ pub fn serve_http_ui(
         match listener.accept() {
             Ok((mut stream, _)) => {
                 let sd = Arc::clone(&shutdown);
-                let lib = Arc::clone(&shared);
-                let ws_path = ws_dir.to_path_buf();
+                let hub_c = Arc::clone(&hub);
                 std::thread::spawn(move || {
                     let _ = stream.set_nonblocking(false);
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
@@ -244,16 +430,24 @@ pub fn serve_http_ui(
                     let (path_only, query_str) = target.split_once('?').unwrap_or((target, ""));
                     let mut clen = 0usize;
                     let mut range_hdr: Option<String> = None;
+                    let mut cookie_tok = String::new();
+                    let mut hdr_tok = String::new();
                     loop {
                         let mut hdr = String::new();
                         if reader.read_line(&mut hdr).is_err() || hdr.trim().is_empty() {
                             break;
                         }
                         if let Some((k, v)) = hdr.split_once(':') {
-                            if k.trim().eq_ignore_ascii_case("content-length") {
-                                clen = v.trim().parse().unwrap_or(0).min(4 * 1024 * 1024);
-                            } else if k.trim().eq_ignore_ascii_case("range") {
-                                range_hdr = Some(v.trim().to_string());
+                            let kl = k.trim();
+                            let vv = v.trim();
+                            if kl.eq_ignore_ascii_case("content-length") {
+                                clen = vv.parse().unwrap_or(0).min(4 * 1024 * 1024);
+                            } else if kl.eq_ignore_ascii_case("range") {
+                                range_hdr = Some(vv.to_string());
+                            } else if kl.eq_ignore_ascii_case("cookie") {
+                                cookie_tok = extract_cookie_tok(vv);
+                            } else if kl.eq_ignore_ascii_case("x-kortube-token") {
+                                hdr_tok = vv.to_string();
                             }
                         }
                     }
@@ -262,6 +456,8 @@ pub fn serve_http_ui(
                         let _ = reader.read_exact(&mut buf);
                     }
                     let body = String::from_utf8_lossy(&buf).to_string();
+                    let req_tok = if !hdr_tok.is_empty() { hdr_tok } else { cookie_tok };
+                    let (active_user, user_dir, lib) = hub_c.resolve(&req_tok);
 
                     if method == "GET" && path_only == "/" {
                         write_resp(
@@ -272,8 +468,261 @@ pub fn serve_http_ui(
                         );
                     } else if method == "GET" && path_only == "/favicon.ico" {
                         write_resp(&mut stream, "204 No Content", "image/x-icon", "");
+                    } else if method == "POST" && path_only == "/api/auth/register" {
+                        let f = parse_form_kv(&body);
+                        let uname = f.get("username").map(|s| s.as_str()).unwrap_or("");
+                        let pw = f.get("password").map(|s| s.as_str()).unwrap_or("");
+                        let disp = f.get("display_name").map(|s| s.as_str()).unwrap_or("");
+                        let res = hub_c.registry.lock().unwrap().register(uname, pw, disp);
+                        match res {
+                            Ok((acc, tok)) => {
+                                let _ = hub_c.user_state(&acc.username);
+                                let cookie = format!("kt_tok={tok}; Path=/; SameSite=Lax; HttpOnly");
+                                let json = format!(
+                                    "{{\"ok\":true,\"token\":\"{}\",\"user\":{{\"username\":\"{}\",\"display_name\":\"{}\"}}}}",
+                                    json_esc(&tok),
+                                    json_esc(&acc.username),
+                                    json_esc(&acc.display_name)
+                                );
+                                write_resp_cookie(&mut stream, "200 OK", "application/json", &json, Some(&cookie));
+                            }
+                            Err(e) => {
+                                let json = format!("{{\"ok\":false,\"error\":\"{}\"}}", json_esc(&e));
+                                write_resp(&mut stream, "400 Bad Request", "application/json", &json);
+                            }
+                        }
+                    } else if method == "POST" && path_only == "/api/auth/login" {
+                        let f = parse_form_kv(&body);
+                        let uname = f.get("username").map(|s| s.as_str()).unwrap_or("");
+                        let pw = f.get("password").map(|s| s.as_str()).unwrap_or("");
+                        let res = hub_c.registry.lock().unwrap().login(uname, pw);
+                        match res {
+                            Ok((acc, tok)) => {
+                                let _ = hub_c.user_state(&acc.username);
+                                let cookie = format!("kt_tok={tok}; Path=/; SameSite=Lax; HttpOnly");
+                                let json = format!(
+                                    "{{\"ok\":true,\"token\":\"{}\",\"user\":{{\"username\":\"{}\",\"display_name\":\"{}\"}}}}",
+                                    json_esc(&tok),
+                                    json_esc(&acc.username),
+                                    json_esc(&acc.display_name)
+                                );
+                                write_resp_cookie(&mut stream, "200 OK", "application/json", &json, Some(&cookie));
+                            }
+                            Err(e) => {
+                                let json = format!("{{\"ok\":false,\"error\":\"{}\"}}", json_esc(&e));
+                                write_resp(&mut stream, "401 Unauthorized", "application/json", &json);
+                            }
+                        }
+                    } else if method == "POST" && path_only == "/api/auth/logout" {
+                        let cookie = "kt_tok=; Path=/; Max-Age=0; SameSite=Lax; HttpOnly";
+                        write_resp_cookie(&mut stream, "200 OK", "application/json", "{\"ok\":true}", Some(cookie));
+                    } else if method == "GET" && path_only == "/api/auth/me" {
+                        let profiles: Vec<String> = hub_c
+                            .registry
+                            .lock()
+                            .unwrap()
+                            .users
+                            .values()
+                            .map(|u| {
+                                format!(
+                                    "{{\"username\":\"{}\",\"display_name\":\"{}\"}}",
+                                    json_esc(&u.username),
+                                    json_esc(&u.display_name)
+                                )
+                            })
+                            .collect();
+                        let st = lib.lock().unwrap();
+                        let (lang, genre) = st.top_taste();
+                        let has_hist = !st.history.is_empty()
+                            || !st.lang_scores.is_empty()
+                            || !st.genre_scores.is_empty();
+                        let rec_q = if has_hist {
+                            build_recommendation_query(&lang, &genre, "home")
+                        } else {
+                            String::new()
+                        };
+                        let chips: Vec<String> = taste_suggestion_chips(&lang, &genre)
+                            .into_iter()
+                            .map(|c| format!("\"{}\"", json_esc(&c)))
+                            .collect();
+                        let rqs: Vec<String> = st
+                            .recent_queries
+                            .iter()
+                            .rev()
+                            .take(8)
+                            .map(|q| format!("\"{}\"", json_esc(q)))
+                            .collect();
+                        let user_json = match &active_user {
+                            Some(u) => format!(
+                                "{{\"username\":\"{}\",\"display_name\":\"{}\"}}",
+                                json_esc(&u.username),
+                                json_esc(&u.display_name)
+                            ),
+                            None => "null".into(),
+                        };
+                        let out = format!(
+                            "{{\"signed_in\":{},\"user\":{},\"profiles\":[{}],\"taste\":{{\"lang\":\"{}\",\"genre\":\"{}\",\"has_history\":{},\"recommended_query\":\"{}\",\"chips\":[{}],\"recent_queries\":[{}]}}}}",
+                            active_user.is_some(),
+                            user_json,
+                            profiles.join(","),
+                            json_esc(&lang),
+                            json_esc(&genre),
+                            has_hist,
+                            json_esc(&rec_q),
+                            chips.join(","),
+                            rqs.join(",")
+                        );
+                        write_resp(&mut stream, "200 OK", "application/json", &out);
+                    } else if method == "GET" && path_only == "/api/recommendations" {
+                        let qm = parse_form_kv(query_str);
+                        let mode = qm.get("mode").map(|s| s.as_str()).unwrap_or("home");
+                        let seed_title = qm.get("seed_title").map(|s| s.as_str()).unwrap_or("");
+                        let seed_channel = qm.get("seed_channel").map(|s| s.as_str()).unwrap_or("");
+                        let seed_query = qm.get("seed_query").map(|s| s.as_str()).unwrap_or("");
+                        let seed_taste = extract_taste_signals(seed_title, seed_channel, seed_query);
+                        let (top_lang, top_genre, has_hist) = {
+                            let st = lib.lock().unwrap();
+                            let (l, g) = st.top_taste();
+                            let hh = !st.history.is_empty()
+                                || !st.lang_scores.is_empty()
+                                || !st.genre_scores.is_empty();
+                            (l, g, hh)
+                        };
+                        let eff_lang = if !seed_taste.0.is_empty() {
+                            seed_taste.0.clone()
+                        } else {
+                            top_lang.clone()
+                        };
+                        let eff_genre = if !seed_taste.1.is_empty() {
+                            seed_taste.1.clone()
+                        } else {
+                            top_genre.clone()
+                        };
+                        let has_seed = !seed_title.trim().is_empty() || !seed_query.trim().is_empty();
+                        if !has_hist && !has_seed {
+                            let chips: Vec<String> = taste_suggestion_chips("", "")
+                                .into_iter()
+                                .map(|c| format!("\"{}\"", json_esc(&c)))
+                                .collect();
+                            let out = format!(
+                                "{{\"personalized\":false,\"lang\":\"\",\"genre\":\"\",\"query\":\"\",\"chips\":[{}],\"items\":[]}}",
+                                chips.join(",")
+                            );
+                            write_resp(&mut stream, "200 OK", "application/json", &out);
+                            return;
+                        }
+                        let rec_q = if eff_lang.is_empty() && eff_genre.is_empty() && !seed_query.trim().is_empty() {
+                            seed_query.trim().to_string()
+                        } else if eff_lang.is_empty() && eff_genre.is_empty() && !seed_title.trim().is_empty() {
+                            seed_title.split_whitespace().take(4).collect::<Vec<_>>().join(" ")
+                        } else {
+                            build_recommendation_query(&eff_lang, &eff_genre, mode)
+                        };
+                        let mut cards = fetch_yt_feed(&rec_q, false, local_port);
+                        cards.sort_by_key(|c| {
+                            let (cl, cg) = extract_taste_signals(&c.title, &c.channel, "");
+                            let mut sc = 0i32;
+                            if !eff_lang.is_empty() && cl == eff_lang {
+                                sc += 4;
+                            } else if !top_lang.is_empty() && cl == top_lang {
+                                sc += 2;
+                            }
+                            if !eff_genre.is_empty() && cg == eff_genre {
+                                sc += 3;
+                            } else if !top_genre.is_empty() && cg == top_genre {
+                                sc += 1;
+                            }
+                            std::cmp::Reverse(sc)
+                        });
+                        let chips: Vec<String> = taste_suggestion_chips(&eff_lang, &eff_genre)
+                            .into_iter()
+                            .map(|c| format!("\"{}\"", json_esc(&c)))
+                            .collect();
+                        let out = format!(
+                            "{{\"personalized\":true,\"lang\":\"{}\",\"genre\":\"{}\",\"query\":\"{}\",\"chips\":[{}],\"items\":[{}]}}",
+                            json_esc(&eff_lang),
+                            json_esc(&eff_genre),
+                            json_esc(&rec_q),
+                            chips.join(","),
+                            cards_to_json(&cards)
+                        );
+                        write_resp(&mut stream, "200 OK", "application/json", &out);
+                    } else if method == "GET" && path_only == "/api/suggestions" {
+                        let qm = parse_form_kv(query_str);
+                        let q = qm.get("q").map(|s| s.trim()).unwrap_or("");
+                        let (top_lang, top_genre, recent) = {
+                            let st = lib.lock().unwrap();
+                            let (l, g) = st.top_taste();
+                            (l, g, st.recent_queries.clone())
+                        };
+                        let mut suggestions: Vec<String> = Vec::new();
+                        let mut push_unique = |s: String| {
+                            let t = s.trim().to_string();
+                            if !t.is_empty()
+                                && !suggestions.iter().any(|x| x.eq_ignore_ascii_case(&t))
+                            {
+                                suggestions.push(t);
+                            }
+                        };
+                        let ql = q.to_ascii_lowercase();
+                        for rq in recent.iter().rev() {
+                            if ql.is_empty() || rq.to_ascii_lowercase().contains(&ql) {
+                                push_unique(rq.clone());
+                            }
+                        }
+                        if !q.is_empty() && !top_lang.is_empty() && !ql.contains(&top_lang) {
+                            push_unique(format!("{top_lang} {q}"));
+                        }
+                        for ch in taste_suggestion_chips(&top_lang, &top_genre) {
+                            if ql.is_empty() || ch.to_ascii_lowercase().contains(&ql) {
+                                push_unique(ch);
+                            }
+                        }
+                        let suggest_q = if !q.is_empty() {
+                            if !top_lang.is_empty() && q.len() >= 2 && !ql.contains(&top_lang) {
+                                format!("{top_lang} {q}")
+                            } else {
+                                q.to_string()
+                            }
+                        } else if !top_lang.is_empty() {
+                            build_recommendation_query(&top_lang, &top_genre, "home")
+                        } else {
+                            String::new()
+                        };
+                        if !suggest_q.is_empty() {
+                            let surl = [
+                                "https",
+                                "://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=",
+                                &pct_enc(&suggest_q),
+                            ]
+                            .join("");
+                            if let Ok(o) = std::process::Command::new("curl")
+                                .args(["-sS", "-m", "4", "-A", "Mozilla/5.0", &surl])
+                                .output()
+                            {
+                                if o.status.success() {
+                                    for item in parse_suggest_json(&String::from_utf8_lossy(&o.stdout)) {
+                                        push_unique(item);
+                                    }
+                                }
+                            }
+                        }
+                        suggestions.truncate(10);
+                        let sj: Vec<String> = suggestions
+                            .iter()
+                            .map(|s| format!("\"{}\"", json_esc(s)))
+                            .collect();
+                        let out = format!(
+                            "{{\"query\":\"{}\",\"lang\":\"{}\",\"genre\":\"{}\",\"suggestions\":[{}]}}",
+                            json_esc(q),
+                            json_esc(&top_lang),
+                            json_esc(&top_genre),
+                            sj.join(",")
+                        );
+                        write_resp(&mut stream, "200 OK", "application/json", &out);
                     } else if method == "GET" && path_only == "/api/state" {
                         let st = lib.lock().unwrap();
+                        let (top_lang, top_genre) = st.top_taste();
                         let vids: Vec<String> = st
                             .videos
                             .values()
@@ -354,10 +803,22 @@ pub fn serve_http_ui(
                                 )
                             })
                             .collect();
+                        let user_json = match &active_user {
+                            Some(u) => format!(
+                                "{{\"username\":\"{}\",\"display_name\":\"{}\"}}",
+                                json_esc(&u.username),
+                                json_esc(&u.display_name)
+                            ),
+                            None => "null".into(),
+                        };
                         let out = format!(
-                            "{{\"seq\":{},\"head\":\"{}\",\"videos\":[{}],\"subscriptions\":[{}],\"likes\":{{{}}},\"playlists\":[{}],\"comments\":{{{}}},\"history\":[{}]}}",
+                            "{{\"seq\":{},\"head\":\"{}\",\"signed_in\":{},\"user\":{},\"top_lang\":\"{}\",\"top_genre\":\"{}\",\"videos\":[{}],\"subscriptions\":[{}],\"likes\":{{{}}},\"playlists\":[{}],\"comments\":{{{}}},\"history\":[{}]}}",
                             st.seq,
                             &st.head_hash[..12],
+                            active_user.is_some(),
+                            user_json,
+                            json_esc(&top_lang),
+                            json_esc(&top_genre),
                             vids.join(","),
                             subs.join(","),
                             likes.join(","),
@@ -370,7 +831,14 @@ pub fn serve_http_ui(
                         let qm = parse_form_kv(query_str);
                         let raw_id = qm.get("id").map(|s| s.as_str()).unwrap_or("0");
                         let id: u64 = raw_id.strip_prefix("loc-").unwrap_or(raw_id).parse().unwrap_or(0);
-                        let vpath = { lib.lock().unwrap().videos.get(&id).map(|v| v.path.clone()) };
+                        let vpath = {
+                            let p = lib.lock().unwrap().videos.get(&id).map(|v| v.path.clone());
+                            if p.is_some() {
+                                p
+                            } else {
+                                hub_c.guest.lock().unwrap().videos.get(&id).map(|v| v.path.clone())
+                            }
+                        };
                         let Some(tp) = vpath else {
                             write_resp(&mut stream, "404 Not Found", "text/plain", "video not found");
                             return;
@@ -463,7 +931,11 @@ pub fn serve_http_ui(
                     } else if method == "POST" && path_only == "/api/comment" {
                         let f = parse_form_kv(&body);
                         let vid = f.get("id").map(|s| s.as_str()).unwrap_or("");
-                        let author = f.get("author").map(|s| s.as_str()).unwrap_or("Viewer");
+                        let def_author = active_user
+                            .as_ref()
+                            .map(|u| u.display_name.as_str())
+                            .unwrap_or("Viewer");
+                        let author = f.get("author").map(|s| s.as_str()).filter(|s| !s.trim().is_empty()).unwrap_or(def_author);
                         let text = f.get("text").map(|s| s.trim()).unwrap_or("");
                         if vid.is_empty() || text.is_empty() {
                             write_resp(&mut stream, "400 Bad Request", "text/plain", "comment required");
@@ -483,6 +955,7 @@ pub fn serve_http_ui(
                         let dur = f.get("dur").map(|s| s.as_str()).unwrap_or("0:00");
                         let kind = f.get("kind").map(|s| s.as_str()).unwrap_or("yt");
                         let prog = f.get("progress_sec").map(|s| s.as_str()).unwrap_or("0");
+                        let q_hint = f.get("query").map(|s| s.as_str()).unwrap_or("");
                         let mut st = lib.lock().unwrap();
                         let _ = st.append_op(
                             "WATCH",
@@ -496,88 +969,24 @@ pub fn serve_http_ui(
                                 prog.into(),
                             ],
                         );
+                        if !q_hint.trim().is_empty() {
+                            st.record_taste(title, ch, q_hint, 3);
+                        }
                         write_resp(&mut stream, "200 OK", "text/plain", "OK");
                     } else if method == "GET" && path_only == "/api/yt/feed" {
                         let qm = parse_form_kv(query_str);
                         let term = qm.get("q").map(|s| s.as_str()).unwrap_or("trending tech documentary 2026");
                         let shorts_only = qm.get("shorts").map(|s| s.as_str()) == Some("1");
-                        let api_url = ["https", "://www.youtube.com/results?search_query=", &pct_enc(term)].join("");
-                        let out = std::process::Command::new("curl")
-                            .args(["-sS", "-m", "8", "-A", "Mozilla/5.0", &api_url])
-                            .output();
-                        let mut raw_cards = Vec::new();
-                        if let Ok(o) = out {
-                            if o.status.success() {
-                                let html = String::from_utf8_lossy(&o.stdout);
-                                raw_cards = parse_yt_cards(&html);
-                            }
+                        let track = qm.get("track").map(|s| s.as_str()) == Some("1");
+                        if track && !term.trim().is_empty() {
+                            lib.lock().unwrap().record_taste("", "", term, 2);
                         }
-                        if shorts_only {
-                            let s_cards: Vec<YtCard> = raw_cards.iter().filter(|c| c.is_short).cloned().collect();
-                            if !s_cards.is_empty() {
-                                raw_cards = s_cards;
-                            }
-                        }
-                        raw_cards.truncate(14);
-                        let ref_url = format!("http://localhost:{local_port}/");
-                        let handles: Vec<_> = raw_cards
-                            .iter()
-                            .cloned()
-                            .map(|card| {
-                                let r_u = ref_url.clone();
-                                std::thread::spawn(move || {
-                                    let eurl = ["https", "://www.youtube.com/embed/", &card.id].join("");
-                                    let ok = std::process::Command::new("curl")
-                                        .args(["-sS", "-m", "6", "-A", "Mozilla/5.0", "-e", &r_u, &eurl])
-                                        .output()
-                                        .ok()
-                                        .map(|eo| {
-                                            if !eo.status.success() {
-                                                return false;
-                                            }
-                                            let eh = String::from_utf8_lossy(&eo.stdout);
-                                            !eh.contains("UNPLAYABLE")
-                                                && (eh.contains("playableInEmbed\\\":true")
-                                                    || eh.contains("playableInEmbed\":true"))
-                                        })
-                                        .unwrap_or(false);
-                                    (card, ok)
-                                })
-                            })
-                            .collect();
-                        let mut verified = Vec::new();
-                        for h in handles {
-                            if let Ok((c, ok)) = h.join() {
-                                if ok {
-                                    verified.push(c);
-                                }
-                            }
-                        }
-                        if verified.is_empty() {
-                            verified = raw_cards.into_iter().take(10).collect();
-                        }
-                        let items: Vec<String> = verified
-                            .into_iter()
-                            .map(|c| {
-                                let thumb = format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", c.id);
-                                format!(
-                                    "{{\"id\":\"{}\",\"title\":\"{}\",\"channel\":\"{}\",\"views\":\"{}\",\"published\":\"{}\",\"dur\":\"{}\",\"isShort\":{},\"thumb\":\"{}\",\"kind\":\"yt\"}}",
-                                    json_esc(&c.id),
-                                    json_esc(&c.title),
-                                    json_esc(&c.channel),
-                                    json_esc(&c.views),
-                                    json_esc(&c.published),
-                                    json_esc(&c.dur),
-                                    c.is_short,
-                                    json_esc(&thumb)
-                                )
-                            })
-                            .collect();
+                        let verified = fetch_yt_feed(term, shorts_only, local_port);
                         write_resp(
                             &mut stream,
                             "200 OK",
                             "application/json",
-                            &format!("{{\"items\":[{}]}}", items.join(",")),
+                            &format!("{{\"items\":[{}]}}", cards_to_json(&verified)),
                         );
                     } else if method == "GET" && path_only == "/api/archive/videos" {
                         let qm = parse_form_kv(query_str);
@@ -592,7 +1001,7 @@ pub fn serve_http_ui(
                         ]
                         .join("");
                         let out = std::process::Command::new("curl")
-                            .args(["-sS", "-m", "10", "-A", "KorTube/0.1", &api_url])
+                            .args(["-sS", "-m", "10", "-A", "KorTube/0.2", &api_url])
                             .output();
                         match out {
                             Ok(o) if o.status.success() => {
@@ -622,7 +1031,7 @@ pub fn serve_http_ui(
                         }
                         let api_url = ["https", "://archive.org/metadata/", &id].join("");
                         let out = std::process::Command::new("curl")
-                            .args(["-sS", "-m", "10", "-A", "KorTube/0.1", &api_url])
+                            .args(["-sS", "-m", "10", "-A", "KorTube/0.2", &api_url])
                             .output();
                         let mut mp4_name = String::new();
                         if let Ok(o) = out {
@@ -656,21 +1065,22 @@ pub fn serve_http_ui(
                             &format!("{{\"url\":\"{}\"}}", json_esc(&stream_url)),
                         );
                     } else if method == "GET" && path_only == "/api/ui_state" {
-                        let sf = ws_path.join("ui_state.json");
+                        let sf = user_dir.join("ui_state.json");
                         let txt = fs::read_to_string(&sf).unwrap_or_else(|_| "{}".into());
                         let clean = if txt.trim().starts_with('{') { txt } else { "{}".into() };
                         write_resp(&mut stream, "200 OK", "application/json", &clean);
                     } else if method == "POST" && path_only == "/api/ui_state" {
+                        let _ = fs::create_dir_all(&user_dir);
                         let f = parse_form_kv(&body);
                         let raw = f.get("data").map(|s| s.as_str()).unwrap_or(&body);
                         if raw.trim().starts_with('{') {
-                            let _ = fs::write(ws_path.join("ui_state.json"), raw.trim().as_bytes());
+                            let _ = fs::write(user_dir.join("ui_state.json"), raw.trim().as_bytes());
                         }
                         write_resp(&mut stream, "200 OK", "text/plain", "OK");
                     } else if method == "GET" && path_only == "/api/native/status" {
                         write_resp(&mut stream, "200 OK", "application/json", "{\"native\":false,\"android\":false}");
                     } else if method == "GET" && path_only == "/api/verify" {
-                        match verify_wal_ledger(&ws_path) {
+                        match verify_wal_ledger(&user_dir) {
                             Ok((n, h)) => write_resp(&mut stream, "200 OK", "text/plain", &format!("WAL VALID ({n} ops, head={})", &h[..12])),
                             Err(e) => write_resp(&mut stream, "500 Internal Server Error", "text/plain", &e),
                         }

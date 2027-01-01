@@ -102,27 +102,338 @@ public class KorTubeEngine {
         public long progressSec;
     }
 
+    public static class UserAccount {
+        public String username;
+        public String displayName;
+        public String saltHex;
+        public String pwHashHex;
+    }
+
     private static final String ZERO_HASH =
             "0000000000000000000000000000000000000000000000000000000000000000";
 
+    private static final class ProfileStore {
+        final File userDir;
+        final File walFile;
+        final File uiStateFile;
+        final Map<Long, VideoEntry> videos = new LinkedHashMap<>();
+        final Map<String, Long> pathToId = new LinkedHashMap<>();
+        final Set<String> subscriptions = new LinkedHashSet<>();
+        final Map<String, Integer> likes = new LinkedHashMap<>();
+        final Map<String, List<String>> playlists = new LinkedHashMap<>();
+        final Map<String, List<CommentEntry>> comments = new LinkedHashMap<>();
+        final List<WatchEntry> history = new ArrayList<>();
+        final Map<String, Long> langScores = new LinkedHashMap<>();
+        final Map<String, Long> genreScores = new LinkedHashMap<>();
+        final List<String> recentQueries = new ArrayList<>();
+
+        long seq = 0L;
+        long nextVideoId = 1L;
+        long nextCommentId = 1L;
+        String headHash = ZERO_HASH;
+
+        ProfileStore(File userDir) {
+            this.userDir = userDir;
+            this.walFile = new File(userDir, "kortube.wal");
+            this.uiStateFile = new File(userDir, "ui_state.json");
+            if (!userDir.exists()) userDir.mkdirs();
+            playlists.put("Watch Later", new ArrayList<>());
+            loadWal();
+        }
+
+        synchronized void addMediaStoreVideo(
+                String pathOrUri,
+                String title,
+                String channel,
+                String folder,
+                String codec,
+                long sizeBytes,
+                long durationMs
+        ) {
+            if (pathOrUri == null || pathOrUri.trim().isEmpty()) return;
+            Long existing = pathToId.get(pathOrUri);
+            if (existing != null) {
+                VideoEntry v = videos.get(existing);
+                if (v != null) {
+                    if (title != null && !title.isEmpty()) v.title = title;
+                    if (sizeBytes > 0) v.sizeBytes = sizeBytes;
+                    if (durationMs > 0) v.durationMs = durationMs;
+                }
+                return;
+            }
+            String t = (title == null || title.isEmpty()) ? "Local Video" : title;
+            String ch = (channel == null || channel.isEmpty()) ? "Device Media" : channel;
+            String fld = (folder == null || folder.isEmpty()) ? "Device" : folder;
+            String cdc = (codec == null || codec.isEmpty()) ? "MP4" : codec;
+            appendWalOp("SCAN", Arrays.asList(
+                    pathOrUri, t, ch, fld, cdc,
+                    Long.toString(Math.max(0L, sizeBytes)),
+                    Long.toString(Math.max(0L, durationMs))
+            ));
+        }
+
+        synchronized int scanDirectory(File dir) {
+            if (dir == null || !dir.exists() || !dir.isDirectory()) return 0;
+            int count = 0;
+            List<File> stack = new ArrayList<>();
+            stack.add(dir);
+            while (!stack.isEmpty()) {
+                File cur = stack.remove(stack.size() - 1);
+                File[] children = cur.listFiles();
+                if (children == null) continue;
+                Arrays.sort(children);
+                for (File f : children) {
+                    if (f.isDirectory()) {
+                        if (!f.getName().startsWith(".")) stack.add(f);
+                    } else if (f.isFile() && isVideoFile(f.getName())) {
+                        String abs = f.getAbsolutePath();
+                        if (!pathToId.containsKey(abs)) {
+                            String rawName = f.getName();
+                            int dot = rawName.lastIndexOf('.');
+                            String title = dot > 0 ? rawName.substring(0, dot) : rawName;
+                            String ext = dot > 0 ? rawName.substring(dot + 1).toUpperCase(Locale.ROOT) : "MP4";
+                            String folder = f.getParentFile() != null ? f.getParentFile().getName() : "Local";
+                            addMediaStoreVideo(abs, title, folder, folder, ext, f.length(), 0L);
+                            count++;
+                        }
+                    }
+                }
+            }
+            return count;
+        }
+
+        synchronized void loadWal() {
+            videos.clear();
+            pathToId.clear();
+            subscriptions.clear();
+            likes.clear();
+            playlists.clear();
+            playlists.put("Watch Later", new ArrayList<>());
+            comments.clear();
+            history.clear();
+            langScores.clear();
+            genreScores.clear();
+            recentQueries.clear();
+            seq = 0L;
+            nextVideoId = 1L;
+            nextCommentId = 1L;
+            headHash = ZERO_HASH;
+
+            if (!walFile.exists()) return;
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(new FileInputStream(walFile), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    String trimmed = line.trim();
+                    if (trimmed.isEmpty()) continue;
+                    String[] parts = trimmed.split("\\|", -1);
+                    if (parts.length < 4) continue;
+                    long lineSeq;
+                    try {
+                        lineSeq = Long.parseLong(parts[0]);
+                    } catch (NumberFormatException bad) {
+                        continue;
+                    }
+                    String op = walUnesc(parts[2]);
+                    String lineHash = parts[parts.length - 1];
+                    List<String> args = new ArrayList<>();
+                    for (int i = 3; i < parts.length - 1; i++) {
+                        args.add(walUnesc(parts[i]));
+                    }
+                    applyOp(op, args, lineHash);
+                    seq = lineSeq;
+                    headHash = lineHash;
+                }
+            } catch (IOException ignored) {
+            }
+        }
+
+        synchronized String appendWalOp(String op, List<String> args) {
+            long nextSeq = seq + 1L;
+            StringBuilder body = new StringBuilder();
+            body.append(nextSeq).append('|').append(headHash).append('|').append(walEsc(op));
+            for (String a : args) {
+                body.append('|').append(walEsc(a != null ? a : ""));
+            }
+            String lineHash = sha256Hex(body.toString());
+            String fullLine = body.toString() + "|" + lineHash + "\n";
+            try (FileOutputStream fos = new FileOutputStream(walFile, true)) {
+                fos.write(fullLine.getBytes(StandardCharsets.UTF_8));
+                fos.getFD().sync();
+            } catch (IOException ignored) {
+            }
+            applyOp(op, args, lineHash);
+            seq = nextSeq;
+            headHash = lineHash;
+            return "mldsa65:" + lineHash.substring(0, Math.min(24, lineHash.length()));
+        }
+
+        void applyOp(String op, List<String> args, String lineHash) {
+            String rcpt = "mldsa65:" + lineHash.substring(0, Math.min(16, lineHash.length()));
+            switch (op) {
+                case "SCAN": {
+                    if (args.size() < 7) return;
+                    String p = args.get(0);
+                    if (pathToId.containsKey(p)) return;
+                    VideoEntry v = new VideoEntry();
+                    v.id = nextVideoId++;
+                    v.path = p;
+                    v.title = args.get(1);
+                    v.channel = args.get(2);
+                    v.folder = args.get(3);
+                    v.codec = args.get(4);
+                    v.sizeBytes = parseLongSafe(args.get(5), 0L);
+                    v.durationMs = parseLongSafe(args.get(6), 0L);
+                    v.pqcReceipt = rcpt;
+                    videos.put(v.id, v);
+                    pathToId.put(p, v.id);
+                    break;
+                }
+                case "SUB": {
+                    if (args.size() < 2) return;
+                    String ch = args.get(0);
+                    boolean on = "1".equals(args.get(1)) || "true".equalsIgnoreCase(args.get(1));
+                    if (!ch.isEmpty()) {
+                        if (on) subscriptions.add(ch);
+                        else subscriptions.remove(ch);
+                    }
+                    break;
+                }
+                case "LIKE": {
+                    if (args.size() < 2) return;
+                    String vid = args.get(0);
+                    int val = (int) parseLongSafe(args.get(1), 0L);
+                    if (!vid.isEmpty()) {
+                        if (val == 0) likes.remove(vid);
+                        else likes.put(vid, val);
+                    }
+                    break;
+                }
+                case "PL_ADD": {
+                    if (args.size() < 2) return;
+                    String name = args.get(0).isEmpty() ? "Watch Later" : args.get(0);
+                    String vid = args.get(1);
+                    List<String> list = playlists.computeIfAbsent(name, k -> new ArrayList<>());
+                    if (!vid.isEmpty() && !list.contains(vid)) list.add(vid);
+                    break;
+                }
+                case "PL_DEL": {
+                    if (args.size() < 2) return;
+                    String name = args.get(0).isEmpty() ? "Watch Later" : args.get(0);
+                    String vid = args.get(1);
+                    List<String> list = playlists.get(name);
+                    if (list != null) list.remove(vid);
+                    break;
+                }
+                case "CMT": {
+                    if (args.size() < 4) return;
+                    String vid = args.get(0);
+                    if (vid.isEmpty()) return;
+                    CommentEntry c = new CommentEntry();
+                    c.id = nextCommentId++;
+                    c.author = args.get(1);
+                    c.text = args.get(2);
+                    c.createdAt = args.get(3);
+                    c.pqcReceipt = rcpt;
+                    List<CommentEntry> list = comments.computeIfAbsent(vid, k -> new ArrayList<>());
+                    list.add(0, c);
+                    break;
+                }
+                case "WATCH": {
+                    if (args.size() < 7) return;
+                    String vid = args.get(0);
+                    if (vid.isEmpty()) return;
+                    history.removeIf(h -> vid.equals(h.videoId));
+                    WatchEntry w = new WatchEntry();
+                    w.videoId = vid;
+                    w.title = args.get(1);
+                    w.channel = args.get(2);
+                    w.thumb = args.get(3);
+                    w.dur = args.get(4);
+                    w.kind = args.get(5);
+                    w.progressSec = parseLongSafe(args.get(6), 0L);
+                    history.add(0, w);
+                    while (history.size() > 60) {
+                        history.remove(history.size() - 1);
+                    }
+                    String[] sig = extractTasteSignals(w.title, w.channel, "");
+                    if (!sig[0].isEmpty()) {
+                        langScores.put(sig[0], langScores.getOrDefault(sig[0], 0L) + 5L);
+                    }
+                    if (!sig[1].isEmpty()) {
+                        genreScores.put(sig[1], genreScores.getOrDefault(sig[1], 0L) + 5L);
+                    }
+                    break;
+                }
+                case "TASTE": {
+                    if (args.size() < 4) return;
+                    String lang = args.get(0).trim();
+                    String genre = args.get(1).trim();
+                    String query = args.get(2).trim();
+                    long w = Math.max(1L, parseLongSafe(args.get(3), 1L));
+                    if (!lang.isEmpty()) {
+                        langScores.put(lang, langScores.getOrDefault(lang, 0L) + w);
+                    }
+                    if (!genre.isEmpty()) {
+                        genreScores.put(genre, genreScores.getOrDefault(genre, 0L) + w);
+                    }
+                    if (!query.isEmpty()) {
+                        recentQueries.removeIf(q -> q.equalsIgnoreCase(query));
+                        recentQueries.add(query);
+                        while (recentQueries.size() > 30) {
+                            recentQueries.remove(0);
+                        }
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+
+        synchronized void recordTaste(String title, String channel, String query, long weight) {
+            String[] sig = extractTasteSignals(title, channel, query);
+            String qTrim = query != null ? query.trim() : "";
+            if (!sig[0].isEmpty() || !sig[1].isEmpty() || !qTrim.isEmpty()) {
+                appendWalOp("TASTE", Arrays.asList(sig[0], sig[1], qTrim, Long.toString(weight)));
+            }
+        }
+
+        synchronized String[] topTaste() {
+            String topL = "";
+            long bestL = -1L;
+            for (Map.Entry<String, Long> e : langScores.entrySet()) {
+                if (e.getValue() > bestL) {
+                    bestL = e.getValue();
+                    topL = e.getKey();
+                }
+            }
+            String topG = "";
+            long bestG = -1L;
+            for (Map.Entry<String, Long> e : genreScores.entrySet()) {
+                if (e.getValue() > bestG) {
+                    bestG = e.getValue();
+                    topG = e.getKey();
+                }
+            }
+            return new String[]{topL, topG};
+        }
+
+        synchronized boolean hasHistory() {
+            return !history.isEmpty() || !langScores.isEmpty() || !genreScores.isEmpty();
+        }
+    }
+
     private final File wsDir;
-    private final File walFile;
-    private final File uiStateFile;
+    private final File usersWalFile;
+    private final File secretFile;
+    private final String sessionSecretHex;
     private final byte[] indexHtmlBytes;
     private final boolean androidEnv;
 
-    private final Map<Long, VideoEntry> videos = new LinkedHashMap<>();
-    private final Map<String, Long> pathToId = new LinkedHashMap<>();
-    private final Set<String> subscriptions = new LinkedHashSet<>();
-    private final Map<String, Integer> likes = new LinkedHashMap<>();
-    private final Map<String, List<String>> playlists = new LinkedHashMap<>();
-    private final Map<String, List<CommentEntry>> comments = new LinkedHashMap<>();
-    private final List<WatchEntry> history = new ArrayList<>();
-
-    private long seq = 0L;
-    private long nextVideoId = 1L;
-    private long nextCommentId = 1L;
-    private String headHash = ZERO_HASH;
+    private final Map<String, UserAccount> registeredUsers = new LinkedHashMap<>();
+    private final ProfileStore guestStore;
+    private final Map<String, ProfileStore> userStores = new LinkedHashMap<>();
 
     private ServerSocket ipv4Socket;
     private ServerSocket ipv6Socket;
@@ -134,8 +445,8 @@ public class KorTubeEngine {
 
     public KorTubeEngine(File wsDir, byte[] indexHtmlBytes, boolean androidEnv) {
         this.wsDir = wsDir;
-        this.walFile = new File(wsDir, "kortube.wal");
-        this.uiStateFile = new File(wsDir, "ui_state.json");
+        this.usersWalFile = new File(wsDir, "users.wal");
+        this.secretFile = new File(wsDir, "auth_secret.key");
         this.indexHtmlBytes = indexHtmlBytes != null
                 ? indexHtmlBytes
                 : "<html><body>KorTube</body></html>".getBytes(StandardCharsets.UTF_8);
@@ -143,8 +454,109 @@ public class KorTubeEngine {
         if (!wsDir.exists()) {
             wsDir.mkdirs();
         }
-        playlists.put("Watch Later", new ArrayList<>());
-        loadWal();
+        String sec = readFileString(secretFile);
+        if (sec == null || sec.trim().length() < 32) {
+            sec = sha256Hex("kortube-secret:" + wsDir.getAbsolutePath() + ":" + System.nanoTime());
+            writeFileString(secretFile, sec);
+        }
+        this.sessionSecretHex = sec.trim();
+        loadUsersWal();
+        this.guestStore = new ProfileStore(wsDir);
+    }
+
+    private synchronized void loadUsersWal() {
+        registeredUsers.clear();
+        if (!usersWalFile.exists()) return;
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(new FileInputStream(usersWalFile), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                String t = line.trim();
+                if (!t.startsWith("USER|")) continue;
+                String[] parts = t.split("\\|", -1);
+                if (parts.length < 5) continue;
+                String uname = sanitizeUsername(parts[1]);
+                if (uname.length() < 2) continue;
+                UserAccount acc = new UserAccount();
+                acc.username = uname;
+                acc.displayName = walUnesc(parts[2]);
+                if (acc.displayName.trim().isEmpty()) acc.displayName = uname;
+                acc.saltHex = parts[3];
+                acc.pwHashHex = parts[4];
+                registeredUsers.put(uname, acc);
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static String sanitizeUsername(String raw) {
+        if (raw == null) return "";
+        StringBuilder sb = new StringBuilder();
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        for (int i = 0; i < s.length() && sb.length() < 32; i++) {
+            char c = s.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String stretchPassword(String saltHex, String password) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] cur = md.digest((saltHex + ":" + password + ":kortube-auth-v1").getBytes(StandardCharsets.UTF_8));
+            byte[] saltBytes = saltHex.getBytes(StandardCharsets.UTF_8);
+            byte[] le = new byte[4];
+            for (int r = 0; r < 1000; r++) {
+                md.reset();
+                md.update(cur);
+                le[0] = (byte) (r & 0xFF);
+                le[1] = (byte) ((r >>> 8) & 0xFF);
+                le[2] = (byte) ((r >>> 16) & 0xFF);
+                le[3] = (byte) ((r >>> 24) & 0xFF);
+                md.update(le);
+                md.update(saltBytes);
+                cur = md.digest();
+            }
+            StringBuilder sb = new StringBuilder(cur.length * 2);
+            for (byte b : cur) {
+                sb.append(Character.forDigit((b >>> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return sha256Hex(saltHex + ":" + password);
+        }
+    }
+
+    private String signToken(String username) {
+        String sig = sha256Hex(sessionSecretHex + ":" + username);
+        return username + "." + sig.substring(0, Math.min(32, sig.length()));
+    }
+
+    private synchronized UserAccount verifyToken(String tok) {
+        if (tok == null) return null;
+        int dot = tok.trim().indexOf('.');
+        if (dot <= 0) return null;
+        String uname = sanitizeUsername(tok.trim().substring(0, dot));
+        UserAccount acc = registeredUsers.get(uname);
+        if (acc == null) return null;
+        String exp = signToken(uname);
+        return tok.trim().equals(exp) ? acc : null;
+    }
+
+    private synchronized ProfileStore storeForUser(String username) {
+        return userStores.computeIfAbsent(username, u ->
+                new ProfileStore(new File(new File(wsDir, "users"), u)));
+    }
+
+    private synchronized Object[] resolveSession(String tok) {
+        UserAccount acc = verifyToken(tok);
+        if (acc != null) {
+            return new Object[]{acc, storeForUser(acc.username)};
+        }
+        return new Object[]{null, guestStore};
     }
 
     public void setMediaScanHook(MediaScanHook hook) {
@@ -227,7 +639,7 @@ public class KorTubeEngine {
         }
     }
 
-    public synchronized void addMediaStoreVideo(
+    public void addMediaStoreVideo(
             String pathOrUri,
             String title,
             String channel,
@@ -236,223 +648,17 @@ public class KorTubeEngine {
             long sizeBytes,
             long durationMs
     ) {
-        if (pathOrUri == null || pathOrUri.trim().isEmpty()) return;
-        Long existing = pathToId.get(pathOrUri);
-        if (existing != null) {
-            VideoEntry v = videos.get(existing);
-            if (v != null) {
-                if (title != null && !title.isEmpty()) v.title = title;
-                if (sizeBytes > 0) v.sizeBytes = sizeBytes;
-                if (durationMs > 0) v.durationMs = durationMs;
-            }
-            return;
-        }
-        String t = (title == null || title.isEmpty()) ? "Local Video" : title;
-        String ch = (channel == null || channel.isEmpty()) ? "Device Media" : channel;
-        String fld = (folder == null || folder.isEmpty()) ? "Device" : folder;
-        String cdc = (codec == null || codec.isEmpty()) ? "MP4" : codec;
-        appendWalOp("SCAN", Arrays.asList(
-                pathOrUri, t, ch, fld, cdc,
-                Long.toString(Math.max(0L, sizeBytes)),
-                Long.toString(Math.max(0L, durationMs))
-        ));
+        guestStore.addMediaStoreVideo(pathOrUri, title, channel, folder, codec, sizeBytes, durationMs);
     }
 
-    public synchronized int scanDirectory(File dir) {
-        if (dir == null || !dir.exists() || !dir.isDirectory()) return 0;
-        int count = 0;
-        List<File> stack = new ArrayList<>();
-        stack.add(dir);
-        while (!stack.isEmpty()) {
-            File cur = stack.remove(stack.size() - 1);
-            File[] children = cur.listFiles();
-            if (children == null) continue;
-            Arrays.sort(children);
-            for (File f : children) {
-                if (f.isDirectory()) {
-                    String nm = f.getName();
-                    if (!nm.startsWith(".")) {
-                        stack.add(f);
-                    }
-                } else if (f.isFile() && isVideoFile(f.getName())) {
-                    String abs = f.getAbsolutePath();
-                    if (!pathToId.containsKey(abs)) {
-                        String rawName = f.getName();
-                        int dot = rawName.lastIndexOf('.');
-                        String title = dot > 0 ? rawName.substring(0, dot) : rawName;
-                        String ext = dot > 0 ? rawName.substring(dot + 1).toUpperCase(Locale.ROOT) : "MP4";
-                        String folder = f.getParentFile() != null ? f.getParentFile().getName() : "Local";
-                        addMediaStoreVideo(abs, title, folder, folder, ext, f.length(), 0L);
-                        count++;
-                    }
-                }
-            }
-        }
-        return count;
+    public int scanDirectory(File dir) {
+        return guestStore.scanDirectory(dir);
     }
 
     private static boolean isVideoFile(String name) {
         String low = name.toLowerCase(Locale.ROOT);
         return low.endsWith(".mp4") || low.endsWith(".m4v") || low.endsWith(".webm")
                 || low.endsWith(".mkv") || low.endsWith(".mov") || low.endsWith(".ogv");
-    }
-
-    private synchronized void loadWal() {
-        videos.clear();
-        pathToId.clear();
-        subscriptions.clear();
-        likes.clear();
-        playlists.clear();
-        playlists.put("Watch Later", new ArrayList<>());
-        comments.clear();
-        history.clear();
-        seq = 0L;
-        nextVideoId = 1L;
-        nextCommentId = 1L;
-        headHash = ZERO_HASH;
-
-        if (!walFile.exists()) return;
-        try (BufferedReader br = new BufferedReader(
-                new InputStreamReader(new FileInputStream(walFile), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = br.readLine()) != null) {
-                String trimmed = line.trim();
-                if (trimmed.isEmpty()) continue;
-                String[] parts = trimmed.split("\\|", -1);
-                if (parts.length < 4) continue;
-                long lineSeq;
-                try {
-                    lineSeq = Long.parseLong(parts[0]);
-                } catch (NumberFormatException bad) {
-                    continue;
-                }
-                String op = walUnesc(parts[2]);
-                String lineHash = parts[parts.length - 1];
-                List<String> args = new ArrayList<>();
-                for (int i = 3; i < parts.length - 1; i++) {
-                    args.add(walUnesc(parts[i]));
-                }
-                applyOp(op, args, lineHash);
-                seq = lineSeq;
-                headHash = lineHash;
-            }
-        } catch (IOException ignored) {
-        }
-    }
-
-    private synchronized String appendWalOp(String op, List<String> args) {
-        long nextSeq = seq + 1L;
-        StringBuilder body = new StringBuilder();
-        body.append(nextSeq).append('|').append(headHash).append('|').append(walEsc(op));
-        for (String a : args) {
-            body.append('|').append(walEsc(a != null ? a : ""));
-        }
-        String lineHash = sha256Hex(body.toString());
-        String fullLine = body.toString() + "|" + lineHash + "\n";
-        try (FileOutputStream fos = new FileOutputStream(walFile, true)) {
-            fos.write(fullLine.getBytes(StandardCharsets.UTF_8));
-            fos.getFD().sync();
-        } catch (IOException ignored) {
-        }
-        applyOp(op, args, lineHash);
-        seq = nextSeq;
-        headHash = lineHash;
-        return "mldsa65:" + lineHash.substring(0, Math.min(24, lineHash.length()));
-    }
-
-    private void applyOp(String op, List<String> args, String lineHash) {
-        String rcpt = "mldsa65:" + lineHash.substring(0, Math.min(16, lineHash.length()));
-        switch (op) {
-            case "SCAN": {
-                if (args.size() < 7) return;
-                String p = args.get(0);
-                if (pathToId.containsKey(p)) return;
-                VideoEntry v = new VideoEntry();
-                v.id = nextVideoId++;
-                v.path = p;
-                v.title = args.get(1);
-                v.channel = args.get(2);
-                v.folder = args.get(3);
-                v.codec = args.get(4);
-                v.sizeBytes = parseLongSafe(args.get(5), 0L);
-                v.durationMs = parseLongSafe(args.get(6), 0L);
-                v.pqcReceipt = rcpt;
-                videos.put(v.id, v);
-                pathToId.put(p, v.id);
-                break;
-            }
-            case "SUB": {
-                if (args.size() < 2) return;
-                String ch = args.get(0);
-                boolean on = "1".equals(args.get(1)) || "true".equalsIgnoreCase(args.get(1));
-                if (!ch.isEmpty()) {
-                    if (on) subscriptions.add(ch);
-                    else subscriptions.remove(ch);
-                }
-                break;
-            }
-            case "LIKE": {
-                if (args.size() < 2) return;
-                String vid = args.get(0);
-                int val = (int) parseLongSafe(args.get(1), 0L);
-                if (!vid.isEmpty()) {
-                    if (val == 0) likes.remove(vid);
-                    else likes.put(vid, val);
-                }
-                break;
-            }
-            case "PL_ADD": {
-                if (args.size() < 2) return;
-                String name = args.get(0).isEmpty() ? "Watch Later" : args.get(0);
-                String vid = args.get(1);
-                List<String> list = playlists.computeIfAbsent(name, k -> new ArrayList<>());
-                if (!vid.isEmpty() && !list.contains(vid)) list.add(vid);
-                break;
-            }
-            case "PL_DEL": {
-                if (args.size() < 2) return;
-                String name = args.get(0).isEmpty() ? "Watch Later" : args.get(0);
-                String vid = args.get(1);
-                List<String> list = playlists.get(name);
-                if (list != null) list.remove(vid);
-                break;
-            }
-            case "CMT": {
-                if (args.size() < 4) return;
-                String vid = args.get(0);
-                if (vid.isEmpty()) return;
-                CommentEntry c = new CommentEntry();
-                c.id = nextCommentId++;
-                c.author = args.get(1);
-                c.text = args.get(2);
-                c.createdAt = args.get(3);
-                c.pqcReceipt = rcpt;
-                List<CommentEntry> list = comments.computeIfAbsent(vid, k -> new ArrayList<>());
-                list.add(0, c);
-                break;
-            }
-            case "WATCH": {
-                if (args.size() < 7) return;
-                String vid = args.get(0);
-                if (vid.isEmpty()) return;
-                history.removeIf(h -> vid.equals(h.videoId));
-                WatchEntry w = new WatchEntry();
-                w.videoId = vid;
-                w.title = args.get(1);
-                w.channel = args.get(2);
-                w.thumb = args.get(3);
-                w.dur = args.get(4);
-                w.kind = args.get(5);
-                w.progressSec = parseLongSafe(args.get(6), 0L);
-                history.add(0, w);
-                while (history.size() > 60) {
-                    history.remove(history.size() - 1);
-                }
-                break;
-            }
-            default:
-                break;
-        }
     }
 
     private void handleSocket(Socket sock) {
@@ -472,6 +678,8 @@ public class KorTubeEngine {
 
             int contentLength = 0;
             String rangeHdr = null;
+            String cookieTok = "";
+            String hdrTok = "";
             while (true) {
                 String hdr = readAsciiLine(rawIn);
                 if (hdr == null || hdr.isEmpty()) break;
@@ -483,6 +691,10 @@ public class KorTubeEngine {
                         contentLength = (int) Math.min(4 * 1024 * 1024L, Math.max(0L, parseLongSafe(v, 0L)));
                     } else if ("range".equals(k)) {
                         rangeHdr = v;
+                    } else if ("cookie".equals(k)) {
+                        cookieTok = extractCookieTok(v);
+                    } else if ("x-kortube-token".equals(k)) {
+                        hdrTok = v;
                     }
                 }
             }
@@ -495,15 +707,36 @@ public class KorTubeEngine {
                 readOff += r;
             }
             String body = new String(bodyBytes, 0, readOff, StandardCharsets.UTF_8);
+            String reqTok = !hdrTok.isEmpty() ? hdrTok : cookieTok;
+            Object[] sess = resolveSession(reqTok);
+            UserAccount activeUser = (UserAccount) sess[0];
+            ProfileStore store = (ProfileStore) sess[1];
 
             if ("GET".equals(method) && "/".equals(pathOnly)) {
                 writeBytesResp(rawOut, "200 OK", "text/html; charset=utf-8", indexHtmlBytes);
             } else if ("GET".equals(method) && "/favicon.ico".equals(pathOnly)) {
                 writeResp(rawOut, "204 No Content", "image/x-icon", "");
+            } else if ("POST".equals(method) && "/api/auth/register".equals(pathOnly)) {
+                Map<String, String> f = parseFormKv(body);
+                handleRegister(rawOut, f);
+            } else if ("POST".equals(method) && "/api/auth/login".equals(pathOnly)) {
+                Map<String, String> f = parseFormKv(body);
+                handleLogin(rawOut, f);
+            } else if ("POST".equals(method) && "/api/auth/logout".equals(pathOnly)) {
+                writeRespCookie(rawOut, "200 OK", "application/json", "{\"ok\":true}",
+                        "kt_tok=; Path=/; Max-Age=0; SameSite=Lax; HttpOnly");
+            } else if ("GET".equals(method) && "/api/auth/me".equals(pathOnly)) {
+                writeResp(rawOut, "200 OK", "application/json", buildAuthMeJson(activeUser, store));
+            } else if ("GET".equals(method) && "/api/recommendations".equals(pathOnly)) {
+                Map<String, String> qm = parseFormKv(queryStr);
+                writeResp(rawOut, "200 OK", "application/json", buildRecommendationsJson(store, qm));
+            } else if ("GET".equals(method) && "/api/suggestions".equals(pathOnly)) {
+                Map<String, String> qm = parseFormKv(queryStr);
+                writeResp(rawOut, "200 OK", "application/json", buildSuggestionsJson(store, qm.getOrDefault("q", "")));
             } else if ("GET".equals(method) && "/api/state".equals(pathOnly)) {
-                writeResp(rawOut, "200 OK", "application/json", buildStateJson());
+                writeResp(rawOut, "200 OK", "application/json", buildStateJson(activeUser, store));
             } else if ("GET".equals(method) && "/api/stream".equals(pathOnly)) {
-                handleStream(rawOut, parseFormKv(queryStr), rangeHdr);
+                handleStream(rawOut, store, parseFormKv(queryStr), rangeHdr);
             } else if ("POST".equals(method) && "/api/scan".equals(pathOnly)) {
                 Map<String, String> f = parseFormKv(body);
                 int total = 0;
@@ -513,20 +746,20 @@ public class KorTubeEngine {
                 }
                 String dir = f.get("dir");
                 if (dir != null && !dir.trim().isEmpty()) {
-                    total += scanDirectory(new File(dir.trim()));
+                    total += store.scanDirectory(new File(dir.trim()));
                 }
                 writeResp(rawOut, "200 OK", "text/plain", "Scanned " + total + " video(s)");
             } else if ("POST".equals(method) && "/api/subscribe".equals(pathOnly)) {
                 Map<String, String> f = parseFormKv(body);
                 String ch = f.getOrDefault("channel", "");
                 String on = f.getOrDefault("on", "1");
-                appendWalOp("SUB", Arrays.asList(ch, on));
+                store.appendWalOp("SUB", Arrays.asList(ch, on));
                 writeResp(rawOut, "200 OK", "text/plain", "OK");
             } else if ("POST".equals(method) && "/api/like".equals(pathOnly)) {
                 Map<String, String> f = parseFormKv(body);
                 String vid = f.getOrDefault("id", "");
                 String val = f.getOrDefault("val", "1");
-                appendWalOp("LIKE", Arrays.asList(vid, val));
+                store.appendWalOp("LIKE", Arrays.asList(vid, val));
                 writeResp(rawOut, "200 OK", "text/plain", "OK");
             } else if ("POST".equals(method) && "/api/playlist".equals(pathOnly)) {
                 Map<String, String> f = parseFormKv(body);
@@ -534,36 +767,47 @@ public class KorTubeEngine {
                 String vid = f.getOrDefault("id", "");
                 String action = f.getOrDefault("action", "add");
                 String op = "del".equals(action) ? "PL_DEL" : "PL_ADD";
-                appendWalOp(op, Arrays.asList(name, vid));
+                store.appendWalOp(op, Arrays.asList(name, vid));
                 writeResp(rawOut, "200 OK", "text/plain", "OK");
             } else if ("POST".equals(method) && "/api/comment".equals(pathOnly)) {
                 Map<String, String> f = parseFormKv(body);
                 String vid = f.getOrDefault("id", "");
-                String author = f.getOrDefault("author", "Viewer");
+                String defAuthor = activeUser != null ? activeUser.displayName : "Viewer";
+                String author = f.getOrDefault("author", "").trim();
+                if (author.isEmpty()) author = defAuthor;
                 String text = f.getOrDefault("text", "").trim();
                 if (vid.isEmpty() || text.isEmpty()) {
                     writeResp(rawOut, "400 Bad Request", "text/plain", "comment required");
                     return;
                 }
                 String ts = Instant.now().toString();
-                String rcpt = appendWalOp("CMT", Arrays.asList(vid, author, text, ts));
+                String rcpt = store.appendWalOp("CMT", Arrays.asList(vid, author, text, ts));
                 writeResp(rawOut, "200 OK", "text/plain", rcpt);
             } else if ("POST".equals(method) && "/api/watch".equals(pathOnly)) {
                 Map<String, String> f = parseFormKv(body);
-                appendWalOp("WATCH", Arrays.asList(
+                String title = f.getOrDefault("title", "Video");
+                String ch = f.getOrDefault("channel", "Creator");
+                store.appendWalOp("WATCH", Arrays.asList(
                         f.getOrDefault("id", ""),
-                        f.getOrDefault("title", "Video"),
-                        f.getOrDefault("channel", "Creator"),
+                        title,
+                        ch,
                         f.getOrDefault("thumb", ""),
                         f.getOrDefault("dur", "0:00"),
                         f.getOrDefault("kind", "yt"),
                         f.getOrDefault("progress_sec", "0")
                 ));
+                String qHint = f.getOrDefault("query", "").trim();
+                if (!qHint.isEmpty()) {
+                    store.recordTaste(title, ch, qHint, 3L);
+                }
                 writeResp(rawOut, "200 OK", "text/plain", "OK");
             } else if ("GET".equals(method) && "/api/yt/feed".equals(pathOnly)) {
                 Map<String, String> qm = parseFormKv(queryStr);
                 String term = qm.getOrDefault("q", "trending tech documentary 2026");
                 boolean shortsOnly = "1".equals(qm.get("shorts"));
+                if ("1".equals(qm.get("track")) && !term.trim().isEmpty()) {
+                    store.recordTaste("", "", term.trim(), 2L);
+                }
                 writeResp(rawOut, "200 OK", "application/json", fetchYtFeedJson(term, shortsOnly));
             } else if ("GET".equals(method) && "/api/archive/videos".equals(pathOnly)) {
                 Map<String, String> qm = parseFormKv(queryStr);
@@ -580,14 +824,14 @@ public class KorTubeEngine {
                             "{\"url\":\"" + jsonEsc(url) + "\"}");
                 }
             } else if ("GET".equals(method) && "/api/ui_state".equals(pathOnly)) {
-                String txt = readFileString(uiStateFile);
+                String txt = readFileString(store.uiStateFile);
                 if (txt == null || !txt.trim().startsWith("{")) txt = "{}";
                 writeResp(rawOut, "200 OK", "application/json", txt);
             } else if ("POST".equals(method) && "/api/ui_state".equals(pathOnly)) {
                 Map<String, String> f = parseFormKv(body);
                 String raw = f.containsKey("data") ? f.get("data") : body;
                 if (raw != null && raw.trim().startsWith("{")) {
-                    writeFileString(uiStateFile, raw.trim());
+                    writeFileString(store.uiStateFile, raw.trim());
                 }
                 writeResp(rawOut, "200 OK", "text/plain", "OK");
             } else if ("GET".equals(method) && "/api/native/status".equals(pathOnly)) {
@@ -596,9 +840,9 @@ public class KorTubeEngine {
             } else if ("GET".equals(method) && "/api/verify".equals(pathOnly)) {
                 long curSeq;
                 String curHead;
-                synchronized (this) {
-                    curSeq = seq;
-                    curHead = headHash;
+                synchronized (store) {
+                    curSeq = store.seq;
+                    curHead = store.headHash;
                 }
                 writeResp(rawOut, "200 OK", "text/plain",
                         "WAL VALID (" + curSeq + " ops, head=" + curHead.substring(0, 12) + ")");
@@ -614,13 +858,18 @@ public class KorTubeEngine {
         }
     }
 
-    private void handleStream(OutputStream out, Map<String, String> qm, String rangeHdr) throws IOException {
+    private void handleStream(OutputStream out, ProfileStore store, Map<String, String> qm, String rangeHdr) throws IOException {
         String rawId = qm.getOrDefault("id", "0");
         if (rawId.startsWith("loc-")) rawId = rawId.substring(4);
         long id = parseLongSafe(rawId, 0L);
         VideoEntry entry;
-        synchronized (this) {
-            entry = videos.get(id);
+        synchronized (store) {
+            entry = store.videos.get(id);
+        }
+        if (entry == null && store != guestStore) {
+            synchronized (guestStore) {
+                entry = guestStore.videos.get(id);
+            }
         }
         if (entry == null || entry.path == null) {
             writeResp(out, "404 Not Found", "text/plain", "video not found");
@@ -720,96 +969,512 @@ public class KorTubeEngine {
         out.flush();
     }
 
-    private synchronized String buildStateJson() {
-        StringBuilder sb = new StringBuilder();
-        sb.append("{\"seq\":").append(seq)
-                .append(",\"head\":\"").append(headHash, 0, Math.min(12, headHash.length())).append("\"");
-
-        sb.append(",\"videos\":[");
-        boolean first = true;
-        for (VideoEntry v : videos.values()) {
-            if (!first) sb.append(',');
-            first = false;
-            sb.append("{\"id\":\"loc-").append(v.id).append("\",\"raw_id\":").append(v.id)
-                    .append(",\"title\":\"").append(jsonEsc(v.title)).append("\"")
-                    .append(",\"channel\":\"").append(jsonEsc(v.channel)).append("\"")
-                    .append(",\"folder\":\"").append(jsonEsc(v.folder)).append("\"")
-                    .append(",\"codec\":\"").append(jsonEsc(v.codec)).append("\"")
-                    .append(",\"size_bytes\":").append(v.sizeBytes)
-                    .append(",\"duration_ms\":").append(v.durationMs)
-                    .append(",\"pqc_receipt\":\"").append(jsonEsc(v.pqcReceipt)).append("\"}");
+    private void handleRegister(OutputStream rawOut, Map<String, String> f) throws IOException {
+        String uname = sanitizeUsername(f.getOrDefault("username", ""));
+        String pw = f.getOrDefault("password", "");
+        String disp = f.getOrDefault("display_name", "").trim();
+        if (uname.length() < 2) {
+            writeResp(rawOut, "400 Bad Request", "application/json",
+                    "{\"ok\":false,\"error\":\"Username must be at least 2 characters\"}");
+            return;
         }
-        sb.append("]");
-
-        sb.append(",\"subscriptions\":[");
-        first = true;
-        for (String s : subscriptions) {
-            if (!first) sb.append(',');
-            first = false;
-            sb.append("\"").append(jsonEsc(s)).append("\"");
+        if (pw.length() < 4) {
+            writeResp(rawOut, "400 Bad Request", "application/json",
+                    "{\"ok\":false,\"error\":\"Password must be at least 4 characters\"}");
+            return;
         }
-        sb.append("]");
-
-        sb.append(",\"likes\":{");
-        first = true;
-        for (Map.Entry<String, Integer> e : likes.entrySet()) {
-            if (!first) sb.append(',');
-            first = false;
-            sb.append("\"").append(jsonEsc(e.getKey())).append("\":").append(e.getValue());
-        }
-        sb.append("}");
-
-        sb.append(",\"playlists\":[");
-        first = true;
-        for (Map.Entry<String, List<String>> e : playlists.entrySet()) {
-            if (!first) sb.append(',');
-            first = false;
-            sb.append("{\"name\":\"").append(jsonEsc(e.getKey())).append("\",\"video_ids\":[");
-            boolean f2 = true;
-            for (String id : e.getValue()) {
-                if (!f2) sb.append(',');
-                f2 = false;
-                sb.append("\"").append(jsonEsc(id)).append("\"");
+        UserAccount acc;
+        String tok;
+        synchronized (this) {
+            if (registeredUsers.containsKey(uname)) {
+                writeResp(rawOut, "400 Bad Request", "application/json",
+                        "{\"ok\":false,\"error\":\"Account already exists; sign in instead\"}");
+                return;
             }
-            sb.append("]}");
+            String saltHex = sha256Hex("salt:" + uname + ":" + System.nanoTime()).substring(0, 24);
+            String pwHashHex = stretchPassword(saltHex, pw);
+            if (disp.isEmpty()) disp = uname;
+            String line = "USER|" + uname + "|" + walEsc(disp) + "|" + saltHex + "|" + pwHashHex + "\n";
+            try (FileOutputStream fos = new FileOutputStream(usersWalFile, true)) {
+                fos.write(line.getBytes(StandardCharsets.UTF_8));
+                fos.getFD().sync();
+            }
+            acc = new UserAccount();
+            acc.username = uname;
+            acc.displayName = disp;
+            acc.saltHex = saltHex;
+            acc.pwHashHex = pwHashHex;
+            registeredUsers.put(uname, acc);
+            storeForUser(uname);
+            tok = signToken(uname);
         }
-        sb.append("]");
+        String cookie = "kt_tok=" + tok + "; Path=/; SameSite=Lax; HttpOnly";
+        String json = "{\"ok\":true,\"token\":\"" + jsonEsc(tok) + "\",\"user\":{\"username\":\""
+                + jsonEsc(acc.username) + "\",\"display_name\":\"" + jsonEsc(acc.displayName) + "\"}}";
+        writeRespCookie(rawOut, "200 OK", "application/json", json, cookie);
+    }
 
-        sb.append(",\"comments\":{");
-        first = true;
-        for (Map.Entry<String, List<CommentEntry>> e : comments.entrySet()) {
-            if (!first) sb.append(',');
-            first = false;
-            sb.append("\"").append(jsonEsc(e.getKey())).append("\":[");
-            boolean f2 = true;
-            for (CommentEntry c : e.getValue()) {
-                if (!f2) sb.append(',');
-                f2 = false;
-                sb.append("{\"id\":").append(c.id)
-                        .append(",\"author\":\"").append(jsonEsc(c.author)).append("\"")
-                        .append(",\"text\":\"").append(jsonEsc(c.text)).append("\"")
-                        .append(",\"created_at\":\"").append(jsonEsc(c.createdAt)).append("\"")
-                        .append(",\"pqc_receipt\":\"").append(jsonEsc(c.pqcReceipt)).append("\"}");
+    private void handleLogin(OutputStream rawOut, Map<String, String> f) throws IOException {
+        String uname = sanitizeUsername(f.getOrDefault("username", ""));
+        String pw = f.getOrDefault("password", "");
+        UserAccount acc;
+        synchronized (this) {
+            acc = registeredUsers.get(uname);
+        }
+        if (acc == null) {
+            writeResp(rawOut, "401 Unauthorized", "application/json",
+                    "{\"ok\":false,\"error\":\"Account not found\"}");
+            return;
+        }
+        String calc = stretchPassword(acc.saltHex, pw);
+        if (!calc.equals(acc.pwHashHex)) {
+            writeResp(rawOut, "401 Unauthorized", "application/json",
+                    "{\"ok\":false,\"error\":\"Incorrect password\"}");
+            return;
+        }
+        storeForUser(uname);
+        String tok = signToken(uname);
+        String cookie = "kt_tok=" + tok + "; Path=/; SameSite=Lax; HttpOnly";
+        String json = "{\"ok\":true,\"token\":\"" + jsonEsc(tok) + "\",\"user\":{\"username\":\""
+                + jsonEsc(acc.username) + "\",\"display_name\":\"" + jsonEsc(acc.displayName) + "\"}}";
+        writeRespCookie(rawOut, "200 OK", "application/json", json, cookie);
+    }
+
+    private String buildAuthMeJson(UserAccount activeUser, ProfileStore store) {
+        StringBuilder profs = new StringBuilder("[");
+        synchronized (this) {
+            boolean first = true;
+            for (UserAccount u : registeredUsers.values()) {
+                if (!first) profs.append(',');
+                first = false;
+                profs.append("{\"username\":\"").append(jsonEsc(u.username))
+                        .append("\",\"display_name\":\"").append(jsonEsc(u.displayName)).append("\"}");
+            }
+        }
+        profs.append("]");
+
+        String[] tt;
+        boolean hasHist;
+        List<String> recentCopy;
+        synchronized (store) {
+            tt = store.topTaste();
+            hasHist = store.hasHistory();
+            recentCopy = new ArrayList<>(store.recentQueries);
+        }
+        String recQ = hasHist ? buildRecommendationQuery(tt[0], tt[1], "home") : "";
+        List<String> chips = tasteSuggestionChips(tt[0], tt[1]);
+        StringBuilder chipsJson = new StringBuilder("[");
+        for (int i = 0; i < chips.size(); i++) {
+            if (i > 0) chipsJson.append(',');
+            chipsJson.append("\"").append(jsonEsc(chips.get(i))).append("\"");
+        }
+        chipsJson.append("]");
+
+        StringBuilder rqsJson = new StringBuilder("[");
+        int rc = 0;
+        for (int i = recentCopy.size() - 1; i >= 0 && rc < 8; i--, rc++) {
+            if (rc > 0) rqsJson.append(',');
+            rqsJson.append("\"").append(jsonEsc(recentCopy.get(i))).append("\"");
+        }
+        rqsJson.append("]");
+
+        String userJson = activeUser != null
+                ? "{\"username\":\"" + jsonEsc(activeUser.username) + "\",\"display_name\":\"" + jsonEsc(activeUser.displayName) + "\"}"
+                : "null";
+        return "{\"signed_in\":" + (activeUser != null)
+                + ",\"user\":" + userJson
+                + ",\"profiles\":" + profs
+                + ",\"taste\":{\"lang\":\"" + jsonEsc(tt[0])
+                + "\",\"genre\":\"" + jsonEsc(tt[1])
+                + "\",\"has_history\":" + hasHist
+                + ",\"recommended_query\":\"" + jsonEsc(recQ)
+                + "\",\"chips\":" + chipsJson
+                + ",\"recent_queries\":" + rqsJson + "}}";
+    }
+
+    private String buildRecommendationsJson(ProfileStore store, Map<String, String> qm) {
+        String mode = qm.getOrDefault("mode", "home");
+        String seedTitle = qm.getOrDefault("seed_title", "");
+        String seedCh = qm.getOrDefault("seed_channel", "");
+        String seedQuery = qm.getOrDefault("seed_query", "");
+        String[] seedSig = extractTasteSignals(seedTitle, seedCh, seedQuery);
+        String[] tt;
+        boolean hasHist;
+        synchronized (store) {
+            tt = store.topTaste();
+            hasHist = store.hasHistory();
+        }
+        String effLang = !seedSig[0].isEmpty() ? seedSig[0] : tt[0];
+        String effGenre = !seedSig[1].isEmpty() ? seedSig[1] : tt[1];
+        boolean hasSeed = !seedTitle.trim().isEmpty() || !seedQuery.trim().isEmpty();
+        if (!hasHist && !hasSeed) {
+            List<String> chips = tasteSuggestionChips("", "");
+            StringBuilder cj = new StringBuilder("[");
+            for (int i = 0; i < chips.size(); i++) {
+                if (i > 0) cj.append(',');
+                cj.append("\"").append(jsonEsc(chips.get(i))).append("\"");
+            }
+            cj.append("]");
+            return "{\"personalized\":false,\"lang\":\"\",\"genre\":\"\",\"query\":\"\",\"chips\":" + cj + ",\"items\":[]}";
+        }
+        String recQ;
+        if (effLang.isEmpty() && effGenre.isEmpty() && !seedQuery.trim().isEmpty()) {
+            recQ = seedQuery.trim();
+        } else if (effLang.isEmpty() && effGenre.isEmpty() && !seedTitle.trim().isEmpty()) {
+            String[] toks = seedTitle.trim().split("\\s+");
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < Math.min(4, toks.length); i++) {
+                if (i > 0) sb.append(' ');
+                sb.append(toks[i]);
+            }
+            recQ = sb.toString();
+        } else {
+            recQ = buildRecommendationQuery(effLang, effGenre, mode);
+        }
+
+        List<YtCard> cards = fetchYtFeedCards(recQ, false);
+        final String fEffL = effLang;
+        final String fEffG = effGenre;
+        final String fTopL = tt[0];
+        final String fTopG = tt[1];
+        cards.sort((a, b) -> Integer.compare(
+                scoreCard(b, fEffL, fEffG, fTopL, fTopG),
+                scoreCard(a, fEffL, fEffG, fTopL, fTopG)));
+
+        List<String> chips = tasteSuggestionChips(effLang, effGenre);
+        StringBuilder cj = new StringBuilder("[");
+        for (int i = 0; i < chips.size(); i++) {
+            if (i > 0) cj.append(',');
+            cj.append("\"").append(jsonEsc(chips.get(i))).append("\"");
+        }
+        cj.append("]");
+        return "{\"personalized\":true,\"lang\":\"" + jsonEsc(effLang)
+                + "\",\"genre\":\"" + jsonEsc(effGenre)
+                + "\",\"query\":\"" + jsonEsc(recQ)
+                + "\",\"chips\":" + cj
+                + ",\"items\":[" + cardsToJsonArray(cards) + "]}";
+    }
+
+    private static int scoreCard(YtCard c, String effL, String effG, String topL, String topG) {
+        String[] s = extractTasteSignals(c.title, c.channel, "");
+        int sc = 0;
+        if (!effL.isEmpty() && effL.equals(s[0])) sc += 4;
+        else if (!topL.isEmpty() && topL.equals(s[0])) sc += 2;
+        if (!effG.isEmpty() && effG.equals(s[1])) sc += 3;
+        else if (!topG.isEmpty() && topG.equals(s[1])) sc += 1;
+        return sc;
+    }
+
+    private String buildSuggestionsJson(ProfileStore store, String rawQ) {
+        String q = rawQ != null ? rawQ.trim() : "";
+        String ql = q.toLowerCase(Locale.ROOT);
+        String[] tt;
+        List<String> recentCopy;
+        synchronized (store) {
+            tt = store.topTaste();
+            recentCopy = new ArrayList<>(store.recentQueries);
+        }
+        String topLang = tt[0];
+        String topGenre = tt[1];
+        List<String> sugs = new ArrayList<>();
+        for (int i = recentCopy.size() - 1; i >= 0; i--) {
+            String rq = recentCopy.get(i);
+            if (ql.isEmpty() || rq.toLowerCase(Locale.ROOT).contains(ql)) {
+                addUnique(sugs, rq);
+            }
+        }
+        if (!q.isEmpty() && !topLang.isEmpty() && !ql.contains(topLang)) {
+            addUnique(sugs, topLang + " " + q);
+        }
+        for (String ch : tasteSuggestionChips(topLang, topGenre)) {
+            if (ql.isEmpty() || ch.toLowerCase(Locale.ROOT).contains(ql)) {
+                addUnique(sugs, ch);
+            }
+        }
+        String suggestQ = "";
+        if (!q.isEmpty()) {
+            suggestQ = (!topLang.isEmpty() && q.length() >= 2 && !ql.contains(topLang))
+                    ? (topLang + " " + q) : q;
+        } else if (!topLang.isEmpty()) {
+            suggestQ = buildRecommendationQuery(topLang, topGenre, "home");
+        }
+        if (!suggestQ.isEmpty()) {
+            try {
+                String surl = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q="
+                        + URLEncoder.encode(suggestQ, "UTF-8");
+                String resp = httpGet(surl, null, 4000);
+                if (resp != null) {
+                    for (String item : parseSuggestJson(resp)) {
+                        addUnique(sugs, item);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (sugs.size() > 10) sugs = sugs.subList(0, 10);
+        StringBuilder sj = new StringBuilder("[");
+        for (int i = 0; i < sugs.size(); i++) {
+            if (i > 0) sj.append(',');
+            sj.append("\"").append(jsonEsc(sugs.get(i))).append("\"");
+        }
+        sj.append("]");
+        return "{\"query\":\"" + jsonEsc(q) + "\",\"lang\":\"" + jsonEsc(topLang)
+                + "\",\"genre\":\"" + jsonEsc(topGenre) + "\",\"suggestions\":" + sj + "}";
+    }
+
+    private static void addUnique(List<String> out, String cand) {
+        if (cand == null) return;
+        String t = cand.trim();
+        if (t.isEmpty()) return;
+        for (String ex : out) {
+            if (ex.equalsIgnoreCase(t)) return;
+        }
+        out.add(t);
+    }
+
+    private static List<String> parseSuggestJson(String raw) {
+        List<String> out = new ArrayList<>();
+        int o = raw.indexOf('[');
+        if (o < 0) return out;
+        int inner = raw.indexOf('[', o + 1);
+        if (inner < 0) return out;
+        boolean inQ = false, esc = false;
+        StringBuilder cur = new StringBuilder();
+        for (int i = inner + 1; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (!inQ) {
+                if (ch == ']') break;
+                if (ch == '"') { inQ = true; cur.setLength(0); }
+            } else if (esc) {
+                esc = false;
+                if (ch == 'u' && i + 4 < raw.length()) {
+                    try {
+                        cur.append((char) Integer.parseInt(raw.substring(i + 1, i + 5), 16));
+                        i += 4;
+                    } catch (NumberFormatException ignored) {}
+                } else {
+                    cur.append(ch);
+                }
+            } else if (ch == '\\') {
+                esc = true;
+            } else if (ch == '"') {
+                inQ = false;
+                String v = cur.toString().trim();
+                if (!v.isEmpty()) out.add(v);
+            } else {
+                cur.append(ch);
+            }
+        }
+        return out;
+    }
+
+    private static String[] extractTasteSignals(String title, String channel, String queryHint) {
+        String combo = (title == null ? "" : title) + " " + (channel == null ? "" : channel) + " " + (queryHint == null ? "" : queryHint);
+        String low = combo.toLowerCase(Locale.ROOT);
+        boolean hasTeluguScript = false, hasHindiScript = false, hasTamilScript = false;
+        for (int i = 0; i < combo.length(); i++) {
+            char c = combo.charAt(i);
+            if (c >= '\u0C00' && c <= '\u0C7F') hasTeluguScript = true;
+            else if (c >= '\u0900' && c <= '\u097F') hasHindiScript = true;
+            else if (c >= '\u0B80' && c <= '\u0BFF') hasTamilScript = true;
+        }
+        String lang = "";
+        if (hasTeluguScript || containsAny(low,
+                "telugu", "tollywood", "hyderabad", "jabardasth", "etv", "aha ",
+                "aditya music", "lahari", "mango music", "sreeleela", "prabhas",
+                "mahesh babu", "allu arjun", "jr ntr", "ram charan", "pawan kalyan",
+                "sid sriram", "thaman", "devi sri prasad", "viva harsha", "phanumanthu",
+                "suman tv", "maa tv", "t-series telugu", "sony music south", "devara",
+                "pushpa", "kalki", "game changer", "og telugu", "sankranthiki")) {
+            lang = "telugu";
+        } else if (hasHindiScript || containsAny(low,
+                "hindi", "bollywood", "mumbai", "kapil sharma", "zakir khan", "arijit", "t-series", "punjabi")) {
+            lang = "hindi";
+        } else if (hasTamilScript || containsAny(low,
+                "tamil", "kollywood", "chennai", "thalapathy", "rajinikanth")) {
+            lang = "tamil";
+        } else if (containsAny(low,
+                "english", "hollywood", "freecodecamp", "veritasium", "fireship", "blender", "nasa", "ted")) {
+            lang = "english";
+        }
+
+        String genre = "";
+        if (containsAny(low,
+                "stand up", "standup", "stand-up", "comedy", "comedian", "jabardasth",
+                "jokes", "roast", "skit", "improv", "funny")) {
+            genre = "stand up comedy";
+        } else if (containsAny(low,
+                "video song", "full video song", "lyrical", "4k song", "promo song",
+                "item song", "dance song", "melody", "romantic song", "song")
+                && !low.contains("audio") && !low.contains("jukebox")) {
+            genre = "video songs";
+        } else if (containsAny(low,
+                "audio", "jukebox", "bgm", "ost", "soundtrack", "lofi", "mp3",
+                "full album", "audio track", "tracks", "playlist")) {
+            genre = "audio tracks";
+        } else if (containsAny(low, "trailer", "teaser", "glimpse", "full movie", "cinema")) {
+            genre = "movies";
+        } else if (containsAny(low,
+                "rust", "python", "programming", "coding", "tutorial", "linux",
+                "developer", "system design", "software", "tech")) {
+            genre = "tech coding";
+        } else if (containsAny(low, "gameplay", "walkthrough", "gaming", "esports", "ps5")) {
+            genre = "gaming";
+        } else if (containsAny(low, "documentary", "science", "space", "physics", "history")) {
+            genre = "documentary";
+        }
+        return new String[]{lang, genre};
+    }
+
+    private static boolean containsAny(String hay, String... keys) {
+        for (String k : keys) {
+            if (hay.contains(k)) return true;
+        }
+        return false;
+    }
+
+    private static String buildRecommendationQuery(String lang, String genre, String mode) {
+        String l = lang == null ? "" : lang.trim();
+        String g = genre == null ? "" : genre.trim();
+        if (!l.isEmpty() && !g.isEmpty()) {
+            switch (g) {
+                case "stand up comedy": return l + " stand up comedy latest shows";
+                case "video songs": return l + " new video songs 4k 2026";
+                case "audio tracks": return l + " audio songs jukebox tracks";
+                case "movies": return l + " new movie trailers 2026";
+                default: return l + " " + g + " trending 2026";
+            }
+        }
+        if (!l.isEmpty()) {
+            return "upnext".equals(mode)
+                    ? (l + " trending videos 2026")
+                    : (l + " trending video songs comedy 2026");
+        }
+        if (!g.isEmpty()) {
+            switch (g) {
+                case "stand up comedy": return "stand up comedy latest 2026";
+                case "video songs": return "new video songs 4k 2026";
+                case "audio tracks": return "audio songs jukebox tracks";
+                default: return g + " trending 2026";
+            }
+        }
+        return "trending tech documentary music 2026";
+    }
+
+    private static List<String> tasteSuggestionChips(String lang, String genre) {
+        if ("telugu".equals(lang)) {
+            List<String> v = new ArrayList<>(Arrays.asList(
+                    "Telugu Video Songs", "Telugu Audio Tracks", "Telugu Stand-up Comedy",
+                    "Telugu Movie Trailers", "Telugu Trending"));
+            if ("stand up comedy".equals(genre)) Collections.swap(v, 0, 2);
+            else if ("audio tracks".equals(genre)) Collections.swap(v, 0, 1);
+            return v;
+        }
+        if ("hindi".equals(lang)) {
+            return Arrays.asList("Hindi Video Songs", "Hindi Audio Jukebox", "Hindi Stand-up Comedy", "Bollywood Trailers");
+        }
+        return Arrays.asList("Trending", "Video Songs", "Stand-up Comedy", "Audio Tracks", "Tech & Coding");
+    }
+
+    private static String buildStateJson(UserAccount activeUser, ProfileStore store) {
+        synchronized (store) {
+            String[] tt = store.topTaste();
+            StringBuilder sb = new StringBuilder();
+            sb.append("{\"seq\":").append(store.seq)
+                    .append(",\"head\":\"").append(store.headHash, 0, Math.min(12, store.headHash.length())).append("\"")
+                    .append(",\"signed_in\":").append(activeUser != null)
+                    .append(",\"user\":").append(activeUser != null
+                            ? ("{\"username\":\"" + jsonEsc(activeUser.username) + "\",\"display_name\":\"" + jsonEsc(activeUser.displayName) + "\"}")
+                            : "null")
+                    .append(",\"top_lang\":\"").append(jsonEsc(tt[0])).append("\"")
+                    .append(",\"top_genre\":\"").append(jsonEsc(tt[1])).append("\"");
+
+            sb.append(",\"videos\":[");
+            boolean first = true;
+            for (VideoEntry v : store.videos.values()) {
+                if (!first) sb.append(',');
+                first = false;
+                sb.append("{\"id\":\"loc-").append(v.id).append("\",\"raw_id\":").append(v.id)
+                        .append(",\"title\":\"").append(jsonEsc(v.title)).append("\"")
+                        .append(",\"channel\":\"").append(jsonEsc(v.channel)).append("\"")
+                        .append(",\"folder\":\"").append(jsonEsc(v.folder)).append("\"")
+                        .append(",\"codec\":\"").append(jsonEsc(v.codec)).append("\"")
+                        .append(",\"size_bytes\":").append(v.sizeBytes)
+                        .append(",\"duration_ms\":").append(v.durationMs)
+                        .append(",\"pqc_receipt\":\"").append(jsonEsc(v.pqcReceipt)).append("\"}");
             }
             sb.append("]");
-        }
-        sb.append("}");
 
-        sb.append(",\"history\":[");
-        first = true;
-        for (WatchEntry h : history) {
-            if (!first) sb.append(',');
-            first = false;
-            sb.append("{\"id\":\"").append(jsonEsc(h.videoId)).append("\"")
-                    .append(",\"title\":\"").append(jsonEsc(h.title)).append("\"")
-                    .append(",\"channel\":\"").append(jsonEsc(h.channel)).append("\"")
-                    .append(",\"thumb\":\"").append(jsonEsc(h.thumb)).append("\"")
-                    .append(",\"dur\":\"").append(jsonEsc(h.dur)).append("\"")
-                    .append(",\"kind\":\"").append(jsonEsc(h.kind)).append("\"")
-                    .append(",\"progress_sec\":").append(h.progressSec).append("}");
+            sb.append(",\"subscriptions\":[");
+            first = true;
+            for (String s : store.subscriptions) {
+                if (!first) sb.append(',');
+                first = false;
+                sb.append("\"").append(jsonEsc(s)).append("\"");
+            }
+            sb.append("]");
+
+            sb.append(",\"likes\":{");
+            first = true;
+            for (Map.Entry<String, Integer> e : store.likes.entrySet()) {
+                if (!first) sb.append(',');
+                first = false;
+                sb.append("\"").append(jsonEsc(e.getKey())).append("\":").append(e.getValue());
+            }
+            sb.append("}");
+
+            sb.append(",\"playlists\":[");
+            first = true;
+            for (Map.Entry<String, List<String>> e : store.playlists.entrySet()) {
+                if (!first) sb.append(',');
+                first = false;
+                sb.append("{\"name\":\"").append(jsonEsc(e.getKey())).append("\",\"video_ids\":[");
+                boolean f2 = true;
+                for (String id : e.getValue()) {
+                    if (!f2) sb.append(',');
+                    f2 = false;
+                    sb.append("\"").append(jsonEsc(id)).append("\"");
+                }
+                sb.append("]}");
+            }
+            sb.append("]");
+
+            sb.append(",\"comments\":{");
+            first = true;
+            for (Map.Entry<String, List<CommentEntry>> e : store.comments.entrySet()) {
+                if (!first) sb.append(',');
+                first = false;
+                sb.append("\"").append(jsonEsc(e.getKey())).append("\":[");
+                boolean f2 = true;
+                for (CommentEntry c : e.getValue()) {
+                    if (!f2) sb.append(',');
+                    f2 = false;
+                    sb.append("{\"id\":").append(c.id)
+                            .append(",\"author\":\"").append(jsonEsc(c.author)).append("\"")
+                            .append(",\"text\":\"").append(jsonEsc(c.text)).append("\"")
+                            .append(",\"created_at\":\"").append(jsonEsc(c.createdAt)).append("\"")
+                            .append(",\"pqc_receipt\":\"").append(jsonEsc(c.pqcReceipt)).append("\"}");
+                }
+                sb.append("]");
+            }
+            sb.append("}");
+
+            sb.append(",\"history\":[");
+            first = true;
+            for (WatchEntry h : store.history) {
+                if (!first) sb.append(',');
+                first = false;
+                sb.append("{\"id\":\"").append(jsonEsc(h.videoId)).append("\"")
+                        .append(",\"title\":\"").append(jsonEsc(h.title)).append("\"")
+                        .append(",\"channel\":\"").append(jsonEsc(h.channel)).append("\"")
+                        .append(",\"thumb\":\"").append(jsonEsc(h.thumb)).append("\"")
+                        .append(",\"dur\":\"").append(jsonEsc(h.dur)).append("\"")
+                        .append(",\"kind\":\"").append(jsonEsc(h.kind)).append("\"")
+                        .append(",\"progress_sec\":").append(h.progressSec).append("}");
+            }
+            sb.append("]}");
+            return sb.toString();
         }
-        sb.append("]}");
-        return sb.toString();
     }
 
     private static class YtCard {
@@ -822,7 +1487,7 @@ public class KorTubeEngine {
         boolean isShort;
     }
 
-    private String fetchYtFeedJson(String term, boolean shortsOnly) {
+    private List<YtCard> fetchYtFeedCards(String term, boolean shortsOnly) {
         List<YtCard> raw = new ArrayList<>();
         try {
             String url = "https://www.youtube.com/results?search_query="
@@ -874,10 +1539,13 @@ public class KorTubeEngine {
 
         if (verified.isEmpty()) {
             int take = Math.min(10, raw.size());
-            verified = raw.subList(0, take);
+            verified = new ArrayList<>(raw.subList(0, take));
         }
+        return verified;
+    }
 
-        StringBuilder sb = new StringBuilder("{\"items\":[");
+    private static String cardsToJsonArray(List<YtCard> verified) {
+        StringBuilder sb = new StringBuilder();
         boolean first = true;
         for (YtCard c : verified) {
             if (!first) sb.append(',');
@@ -893,8 +1561,11 @@ public class KorTubeEngine {
                     .append(",\"thumb\":\"").append(jsonEsc(thumb)).append("\"")
                     .append(",\"kind\":\"yt\"}");
         }
-        sb.append("]}");
         return sb.toString();
+    }
+
+    private String fetchYtFeedJson(String term, boolean shortsOnly) {
+        return "{\"items\":[" + cardsToJsonArray(fetchYtFeedCards(term, shortsOnly)) + "]}";
     }
 
     private static List<YtCard> parseYtCards(String html) {
@@ -1100,14 +1771,35 @@ public class KorTubeEngine {
     }
 
     private static void writeBytesResp(OutputStream out, String status, String ctype, byte[] bytes) throws IOException {
+        writeBytesRespCookie(out, status, ctype, bytes, null);
+    }
+
+    private static void writeRespCookie(OutputStream out, String status, String ctype, String body, String cookie) throws IOException {
+        writeBytesRespCookie(out, status, ctype, body.getBytes(StandardCharsets.UTF_8), cookie);
+    }
+
+    private static void writeBytesRespCookie(OutputStream out, String status, String ctype, byte[] bytes, String cookie) throws IOException {
+        String ck = (cookie != null && !cookie.isEmpty()) ? ("Set-Cookie: " + cookie + "\r\n") : "";
         String head = "HTTP/1.1 " + status + "\r\n"
                 + "Content-Type: " + ctype + "\r\n"
+                + ck
                 + "Referrer-Policy: strict-origin-when-cross-origin\r\n"
                 + "Content-Length: " + bytes.length + "\r\n"
                 + "Connection: close\r\n\r\n";
         out.write(head.getBytes(StandardCharsets.US_ASCII));
         out.write(bytes);
         out.flush();
+    }
+
+    private static String extractCookieTok(String cookieHdr) {
+        if (cookieHdr == null) return "";
+        for (String part : cookieHdr.split(";")) {
+            int eq = part.indexOf('=');
+            if (eq > 0 && "kt_tok".equals(part.substring(0, eq).trim())) {
+                return part.substring(eq + 1).trim();
+            }
+        }
+        return "";
     }
 
     private static String readAsciiLine(InputStream in) throws IOException {
@@ -1248,20 +1940,48 @@ public class KorTubeEngine {
             int port1 = eng1.start(0);
             String base1 = "http://localhost:" + port1;
 
-            // Append a truncated garbage WAL tail line later to verify resilient recovery
-            String scanRes = httpPostForm(base1 + "/api/scan", "dir=" + URLEncoder.encode(vidDir.getAbsolutePath(), "UTF-8"));
+            String scanRes = httpPostForm(base1 + "/api/scan", "dir=" + URLEncoder.encode(vidDir.getAbsolutePath(), "UTF-8"), null);
             if (scanRes == null || !scanRes.contains("Scanned 1")) {
                 throw new AssertionError("scan failed: " + scanRes);
             }
-            httpPostForm(base1 + "/api/subscribe", "channel=Veritasium&on=1");
-            httpPostForm(base1 + "/api/like", "id=dQw4w9WgXcQ&val=1");
-            httpPostForm(base1 + "/api/playlist", "name=Watch+Later&id=dQw4w9WgXcQ&action=add");
-            String rcpt = httpPostForm(base1 + "/api/comment", "id=dQw4w9WgXcQ&author=Satish&text=Works+great");
+            httpPostForm(base1 + "/api/subscribe", "channel=Veritasium&on=1", null);
+            httpPostForm(base1 + "/api/like", "id=dQw4w9WgXcQ&val=1", null);
+            httpPostForm(base1 + "/api/playlist", "name=Watch+Later&id=dQw4w9WgXcQ&action=add", null);
+            String rcpt = httpPostForm(base1 + "/api/comment", "id=dQw4w9WgXcQ&author=Satish&text=Works+great", null);
             if (rcpt == null || !rcpt.startsWith("mldsa65:")) {
                 throw new AssertionError("comment receipt missing: " + rcpt);
             }
-            httpPostForm(base1 + "/api/watch", "id=dQw4w9WgXcQ&title=Test&channel=Veritasium&dur=5:00&kind=yt&progress_sec=42");
-            httpPostForm(base1 + "/api/ui_state", "data=" + URLEncoder.encode("{\"view\":\"watch\",\"video\":{\"id\":\"dQw4w9WgXcQ\"}}", "UTF-8"));
+            httpPostForm(base1 + "/api/watch", "id=dQw4w9WgXcQ&title=Test&channel=Veritasium&dur=5:00&kind=yt&progress_sec=42", null);
+            httpPostForm(base1 + "/api/ui_state", "data=" + URLEncoder.encode("{\"view\":\"watch\",\"video\":{\"id\":\"dQw4w9WgXcQ\"}}", "UTF-8"), null);
+
+            // Multi-user profile isolation + Telugu recommendation taste test
+            String regA = httpPostForm(base1 + "/api/auth/register", "username=satish&password=pass1234&display_name=Satish", null);
+            String tokA = extractJsonValue(regA, "token");
+            if (tokA.isEmpty()) throw new AssertionError("token A missing: " + regA);
+
+            String regB = httpPostForm(base1 + "/api/auth/register", "username=ravi&password=pass1234&display_name=Ravi", null);
+            String tokB = extractJsonValue(regB, "token");
+            if (tokB.isEmpty()) throw new AssertionError("token B missing: " + regB);
+
+            // Fresh profile A has personalized:false before clicking/watching any video
+            String recBefore = httpGetTok(base1 + "/api/recommendations?mode=home", tokA, 5000);
+            if (recBefore == null || !recBefore.contains("\"personalized\":false")) {
+                throw new AssertionError("expected non-personalized fresh user: " + recBefore);
+            }
+            // User A watches a Telugu Stand-Up Comedy video -> taste becomes telugu / stand up comedy
+            httpPostForm(base1 + "/api/watch",
+                    "id=telCom1&title=" + URLEncoder.encode("Telugu Stand Up Comedy Best Live Show", "UTF-8")
+                            + "&channel=" + URLEncoder.encode("Hyderabad Comedy", "UTF-8")
+                            + "&dur=10:00&kind=yt&progress_sec=20",
+                    tokA);
+            String stateA = httpGetTok(base1 + "/api/state", tokA, 5000);
+            String stateB = httpGetTok(base1 + "/api/state", tokB, 5000);
+            if (stateA == null || !stateA.contains("\"top_lang\":\"telugu\"") || !stateA.contains("\"top_genre\":\"stand up comedy\"")) {
+                throw new AssertionError("expected telugu comedy taste for user A: " + stateA);
+            }
+            if (stateB == null || stateB.contains("telCom1") || stateB.contains("Veritasium")) {
+                throw new AssertionError("user B leaked user A or guest data: " + stateB);
+            }
 
             // Test byte-range 206 streaming on local mp4
             HttpURLConnection rConn = (HttpURLConnection) new URL(base1 + "/api/stream?id=loc-1").openConnection();
@@ -1288,17 +2008,46 @@ public class KorTubeEngine {
             if (uiJson == null || !uiJson.contains("dQw4w9WgXcQ")) {
                 throw new AssertionError("ui_state persistence mismatch: " + uiJson);
             }
+            String loginA = httpPostForm("http://localhost:" + port2 + "/api/auth/login", "username=satish&password=pass1234", null);
+            String tokA2 = extractJsonValue(loginA, "token");
+            String stateA2 = httpGetTok("http://localhost:" + port2 + "/api/state", tokA2, 5000);
+            if (stateA2 == null || !stateA2.contains("telCom1")) {
+                throw new AssertionError("user A WAL persistence failed across restart: " + stateA2);
+            }
             eng2.stop();
             deleteRec(tmp);
             System.out.println("KOR_TUBE_JAVA_SELF_TEST_PASS");
         }
     }
 
-    private static String httpPostForm(String urlStr, String formBody) throws IOException {
+    private static String extractJsonValue(String json, String key) {
+        if (json == null) return "";
+        String pat = "\"" + key + "\":\"";
+        int p = json.indexOf(pat);
+        if (p < 0) return "";
+        int s = p + pat.length();
+        int e = json.indexOf('"', s);
+        return e > s ? json.substring(s, e) : "";
+    }
+
+    private static String httpGetTok(String urlStr, String token, int timeoutMs) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setConnectTimeout(timeoutMs);
+        conn.setReadTimeout(timeoutMs);
+        if (token != null && !token.isEmpty()) conn.setRequestProperty("X-KorTube-Token", token);
+        int code = conn.getResponseCode();
+        InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        String txt = is != null ? new String(readUpTo(is, 131072), StandardCharsets.UTF_8) : "";
+        conn.disconnect();
+        return txt;
+    }
+
+    private static String httpPostForm(String urlStr, String formBody, String token) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod("POST");
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+        if (token != null && !token.isEmpty()) conn.setRequestProperty("X-KorTube-Token", token);
         try (OutputStream os = conn.getOutputStream()) {
             os.write(formBody.getBytes(StandardCharsets.UTF_8));
         }

@@ -1,16 +1,16 @@
-# KorTube
+# KorTube (v0.2.0)
 
-A fast, zero-crate pure-Rust + [Korus](https://github.com/onlinecloudsatish/korus) YouTube-alternative video platform featuring a **2,941-line** responsive Liquid Glass UI (`ui/index.html`), 16:9 video cards, Shorts 9:16 player, Watch page (`YT.Player`, Ambient Aura glow, Live DOM Mini-Player, Theater mode, PiP, `0.25x`–`2.0x` speed, Chapters, Stats for Nerds, Loop/Shuffle/Queue, Bell notifications), Search suggestions & filters, Custom Playlists modal, Open Cinema direct Archive MP4 streaming, local MP4/WebM/MKV/MOV byte-range (`206`) playback, FIPS 204 `ML-DSA-65` signed comments & provenance receipts, crash-safe SHA-256 `fsync` WAL ledger (`kortube.wal`), stdio MCP server, Windows `.exe`, and a **61 KB** Android APK.
+A fast, zero-crate pure-Rust + [Korus](https://github.com/onlinecloudsatish/korus) YouTube-alternative video platform featuring a **3,740-line** Obsidian + Crimson Liquid Glass UI (`ui/index.html`), **multi-user sign-in with per-user isolated WAL databases** (`users.wal` + `users/<uid>/kortube.wal`), **language & genre personalized recommendations & live YouTube autocomplete suggestions** (e.g., watching Telugu Stand-up Comedy, Telugu Video Songs, or Telugu Audio Tracks tailors Home picks, suggestion chips, Search autocomplete, and `Up Next`; fresh signed-in profiles show zero recommendation cards until the first watch/search), **universal responsive support** from **6"–6.7" Android phones** to **24"–75" Smart TVs & Projectors** (`TV Mode` 10-foot layout, `LEANBACK_LAUNCHER`, D-Pad remote spatial focus & hardware media keys), browser Back/Forward + scroll restoration, 16:9 cards, Shorts 9:16 player, Watch page (`YT.Player`, Ambient Aura glow, zero-reload Mini-Player, Theater mode, PiP, `0.25x`–`2.0x` speed, Chapters, Stats for Nerds, Loop/Shuffle/Queue, Bell notifications), Search filters, Custom Playlists modal, Open Cinema Archive MP4 & local MP4 `206` byte-range streaming, FIPS 204 `ML-DSA-65` signed comments, stdio MCP server, Windows `.exe`, and an **81 KB** Android Phone/TV APK.
 
 ## Key Metrics (Verified)
 
 | Artifact | Size / Result |
 | :--- | :--- |
-| Linux binary (`target/release/kortube`) | **637 KB** (`652,312 B`, zero external crates) |
-| Windows binary (`target/x86_64-pc-windows-gnu/release/kortube.exe`) | **607 KB** (`622,080 B`) |
-| Android APK (`dist/kortube.apk`) | **61 KB** (`62,059 B`, `minSdk 24`, `targetSdk 35`, v2/v3 signed) |
-| Korus native bundle (`dist/kortube-korus`) | **4.1 MB** (`korus compile app/kortube.kor`) |
-| Test & Audit Suite | Cargo unit + E2E, Playwright 16-check live Web Desktop (`1440x900`) + APK Mobile (`390x844`) E2E, Java JVM self-test, `korus check`/`test`/`eval` (`100%`), `korus mcp-audit --strict` (`0` findings) |
+| Linux binary (`target/release/kortube`) | **737 KB** (`753,680 B`, zero external crates) |
+| Windows binary (`target/x86_64-pc-windows-gnu/release/kortube.exe`) | **699 KB** (`715,776 B`) |
+| Android Phone + TV APK (`dist/kortube.apk`) | **81 KB** (`82,539 B`, `v0.2.0`, `minSdk 24`, `targetSdk 35`, Leanback TV + Phone, v2/v3 signed) |
+| Korus native bundle (`dist/kortube-korus`) | **4.1 MB** (`4,276,262 B`, `korus compile app/kortube.kor`) |
+| Test & Audit Suite | Cargo unit + 2 E2E suites (`cargo test --locked`), Playwright 14 Web checks (incl. 7 screen classes `360x780`–`3840x2160` + Projector D-Pad + Back/Forward + Scroll + Telugu DB isolation) + 6 APK live checks, Java JVM self-test (`KOR_TUBE_JAVA_SELF_TEST_PASS`), `korus check`/`test`/`eval` (`100%`), `korus mcp-audit --strict` (`0` findings) |
 
 ---
 
