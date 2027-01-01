@@ -3,13 +3,90 @@ use crate::library::{
     verify_wal_ledger, TubeState, UserAccount, UserRegistry,
 };
 use std::collections::BTreeMap;
+use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+static NATIVE_ANDROID_MODE: AtomicBool = AtomicBool::new(false);
+
+pub type AndroidHttpFetchFn =
+    extern "C" fn(*const c_char, *const c_char, *mut usize) -> *mut u8;
+pub type AndroidHttpFreeFn = extern "C" fn(*mut u8, usize);
+
+static ANDROID_HTTP_CB: Mutex<Option<(AndroidHttpFetchFn, AndroidHttpFreeFn)>> = Mutex::new(None);
+
+pub fn set_android_native_http(fetch_fn: AndroidHttpFetchFn, free_fn: AndroidHttpFreeFn) {
+    NATIVE_ANDROID_MODE.store(true, Ordering::SeqCst);
+    *ANDROID_HTTP_CB.lock().unwrap() = Some((fetch_fn, free_fn));
+}
+
+pub fn http_get_bytes(url: &str, referer: &str, timeout_secs: u32) -> Option<Vec<u8>> {
+    if let Some((fetch_fn, free_fn)) = *ANDROID_HTTP_CB.lock().unwrap() {
+        let cu = CString::new(url).ok()?;
+        let cr = CString::new(referer).ok()?;
+        let mut out_len: usize = 0;
+        let ptr = fetch_fn(cu.as_ptr(), cr.as_ptr(), &mut out_len);
+        if ptr.is_null() || out_len == 0 {
+            if !ptr.is_null() {
+                free_fn(ptr, out_len);
+            }
+            return None;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(ptr, out_len) };
+        let data = slice.to_vec();
+        free_fn(ptr, out_len);
+        return Some(data);
+    }
+    let t_s = timeout_secs.max(2).to_string();
+    let mut cmd = std::process::Command::new("curl");
+    cmd.args(["-sSLf", "-m", &t_s, "-A", "Mozilla/5.0"]);
+    if !referer.is_empty() {
+        cmd.args(["-e", referer]);
+    }
+    cmd.arg(url);
+    let out = cmd.output().ok()?;
+    if out.status.success() {
+        Some(out.stdout)
+    } else {
+        None
+    }
+}
+
+pub fn http_get_str(url: &str, referer: &str, timeout_secs: u32) -> String {
+    http_get_bytes(url, referer, timeout_secs)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default()
+}
+
+fn is_safe_remote_media_url(u: &str) -> bool {
+    let rest = if let Some(r) = u.strip_prefix("https://") {
+        r
+    } else if let Some(r) = u.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let host = rest.split(['/', '?', ':']).next().unwrap_or("").to_ascii_lowercase();
+    if host.is_empty()
+        || host == "localhost"
+        || host.starts_with("127.")
+        || host.starts_with("0.")
+        || host.starts_with("10.")
+        || host.starts_with("169.254.")
+        || host.starts_with("192.168.")
+        || host.contains("[::1]")
+        || host == "::1"
+    {
+        return false;
+    }
+    true
+}
 
 fn pct_dec(s: &str) -> String {
     let bytes = s.as_bytes();
@@ -229,16 +306,12 @@ fn parse_yt_cards(html: &str) -> Vec<YtCard> {
 
 fn fetch_yt_feed(term: &str, shorts_only: bool, local_port: u16) -> Vec<YtCard> {
     let api_url = ["https", "://www.youtube.com/results?search_query=", &pct_enc(term)].join("");
-    let out = std::process::Command::new("curl")
-        .args(["-sS", "-m", "8", "-A", "Mozilla/5.0", &api_url])
-        .output();
-    let mut raw_cards = Vec::new();
-    if let Ok(o) = out {
-        if o.status.success() {
-            let html = String::from_utf8_lossy(&o.stdout);
-            raw_cards = parse_yt_cards(&html);
-        }
-    }
+    let html = http_get_str(&api_url, "", 8);
+    let mut raw_cards = if !html.is_empty() {
+        parse_yt_cards(&html)
+    } else {
+        Vec::new()
+    };
     if shorts_only {
         let s_cards: Vec<YtCard> = raw_cards.iter().filter(|c| c.is_short).cloned().collect();
         if !s_cards.is_empty() {
@@ -254,20 +327,11 @@ fn fetch_yt_feed(term: &str, shorts_only: bool, local_port: u16) -> Vec<YtCard> 
             let r_u = ref_url.clone();
             std::thread::spawn(move || {
                 let eurl = ["https", "://www.youtube.com/embed/", &card.id].join("");
-                let ok = std::process::Command::new("curl")
-                    .args(["-sS", "-m", "6", "-A", "Mozilla/5.0", "-e", &r_u, &eurl])
-                    .output()
-                    .ok()
-                    .map(|eo| {
-                        if !eo.status.success() {
-                            return false;
-                        }
-                        let eh = String::from_utf8_lossy(&eo.stdout);
-                        !eh.contains("UNPLAYABLE")
-                            && (eh.contains("playableInEmbed\\\":true")
-                                || eh.contains("playableInEmbed\":true"))
-                    })
-                    .unwrap_or(false);
+                let eh = http_get_str(&eurl, &r_u, 6);
+                let ok = !eh.is_empty()
+                    && !eh.contains("UNPLAYABLE")
+                    && (eh.contains("playableInEmbed\\\":true")
+                        || eh.contains("playableInEmbed\":true"));
                 (card, ok)
             })
         })
@@ -284,6 +348,148 @@ fn fetch_yt_feed(term: &str, shorts_only: bool, local_port: u16) -> Vec<YtCard> 
         verified = raw_cards.into_iter().take(10).collect();
     }
     verified
+}
+
+fn clean_song_query(title: &str, artist: &str) -> String {
+    let base = title.split('|').next().unwrap_or(title);
+    let mut cleaned = String::with_capacity(base.len());
+    let mut paren = 0i32;
+    let mut brack = 0i32;
+    for ch in base.chars() {
+        match ch {
+            '(' => paren += 1,
+            ')' if paren > 0 => paren -= 1,
+            '[' => brack += 1,
+            ']' if brack > 0 => brack -= 1,
+            _ if paren == 0 && brack == 0 => cleaned.push(ch),
+            _ => {}
+        }
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    let mut kept = cleaned.as_str();
+    for cut in [
+        "full video song",
+        "official video",
+        "lyrical video",
+        "video song",
+        "audio song",
+        "4k",
+        "full hd",
+    ] {
+        if let Some(p) = lower.find(cut) {
+            kept = &cleaned[..p];
+            break;
+        }
+    }
+    let t = kept.trim().trim_matches(|c: char| c == '-' || c == ':' || c == '/').trim();
+    if t.is_empty() {
+        title.split_whitespace().take(5).collect::<Vec<_>>().join(" ")
+    } else if !artist.is_empty() && artist != "Creator" && !t.to_ascii_lowercase().contains(&artist.to_ascii_lowercase()) {
+        format!("{t} {}", artist.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
+    } else {
+        t.to_string()
+    }
+}
+
+fn extract_json_raw_str(json: &str, key: &str) -> Option<String> {
+    let pat = format!("\"{key}\":\"");
+    let pos = json.find(&pat)?;
+    let rest = &json[pos + pat.len()..];
+    let mut esc = false;
+    let mut end_idx = None;
+    for (i, ch) in rest.char_indices() {
+        if esc {
+            esc = false;
+        } else if ch == '\\' {
+            esc = true;
+        } else if ch == '"' {
+            end_idx = Some(i);
+            break;
+        }
+    }
+    let raw = &rest[..end_idx?];
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => {}
+                Some('t') => out.push(' '),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('/') => out.push('/'),
+                Some('u') => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                        if let Some(uc) = char::from_u32(code) {
+                            out.push(uc);
+                        }
+                    }
+                }
+                Some(other) => out.push(other),
+                None => break,
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+fn fetch_synced_lyrics_json(title: &str, artist: &str) -> String {
+    let query = clean_song_query(title, artist);
+    if query.is_empty() {
+        return "{\"found\":false,\"synced\":false,\"lines\":[]}".into();
+    }
+    let url = [
+        "https",
+        "://lrclib.net/api/search?q=",
+        &pct_enc(&query),
+    ]
+    .join("");
+    let raw = http_get_str(&url, "", 6);
+    if raw.trim().starts_with('[') {
+        if let Some(lrc) = extract_json_raw_str(&raw, "syncedLyrics") {
+            let mut items = Vec::new();
+            for line in lrc.lines() {
+                let tr = line.trim();
+                if let Some(after_open) = tr.strip_prefix('[') {
+                    if let Some((ts, txt)) = after_open.split_once(']') {
+                        if let Some((mm_s, ss_s)) = ts.split_once(':') {
+                            if let (Ok(mm), Ok(ss)) = (mm_s.trim().parse::<f64>(), ss_s.trim().parse::<f64>()) {
+                                let clean_txt = txt.trim();
+                                if !clean_txt.is_empty() {
+                                    let sec = mm * 60.0 + ss;
+                                    items.push(format!("{{\"sec\":{sec:.2},\"text\":\"{}\"}}", json_esc(clean_txt)));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !items.is_empty() {
+                return format!("{{\"found\":true,\"synced\":true,\"query\":\"{}\",\"lines\":[{}]}}", json_esc(&query), items.join(","));
+            }
+        }
+        if let Some(plain) = extract_json_raw_str(&raw, "plainLyrics") {
+            let mut items = Vec::new();
+            for (idx, line) in plain.lines().enumerate() {
+                let tr = line.trim();
+                if !tr.is_empty() {
+                    let sec = (idx as f64) * 3.5;
+                    items.push(format!("{{\"sec\":{sec:.2},\"text\":\"{}\"}}", json_esc(tr)));
+                }
+                if items.len() >= 80 {
+                    break;
+                }
+            }
+            if !items.is_empty() {
+                return format!("{{\"found\":true,\"synced\":false,\"query\":\"{}\",\"lines\":[{}]}}", json_esc(&query), items.join(","));
+            }
+        }
+    }
+    format!("{{\"found\":false,\"synced\":false,\"query\":\"{}\",\"lines\":[]}}", json_esc(&query))
 }
 
 fn cards_to_json(cards: &[YtCard]) -> String {
@@ -392,6 +598,16 @@ pub fn serve_http_ui(
     listen_addr: &str,
     on_listen: Option<Arc<Mutex<Option<String>>>>,
 ) -> Result<(), String> {
+    let shutdown = Arc::new(AtomicBool::new(false));
+    serve_http_ui_with_shutdown(ws_dir, listen_addr, on_listen, shutdown)
+}
+
+pub fn serve_http_ui_with_shutdown(
+    ws_dir: &Path,
+    listen_addr: &str,
+    on_listen: Option<Arc<Mutex<Option<String>>>>,
+    shutdown: Arc<AtomicBool>,
+) -> Result<(), String> {
     let hub = Arc::new(TubeHub::open(ws_dir)?);
     let listener = TcpListener::bind(listen_addr)
         .map_err(|e| format!("kortube ui bind `{listen_addr}` failed: {e}"))?;
@@ -407,7 +623,6 @@ pub fn serve_http_ui(
         let _ = std::io::stdout().flush();
     }
 
-    let shutdown = Arc::new(AtomicBool::new(false));
     while !shutdown.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((mut stream, _)) => {
@@ -696,14 +911,10 @@ pub fn serve_http_ui(
                                 &pct_enc(&suggest_q),
                             ]
                             .join("");
-                            if let Ok(o) = std::process::Command::new("curl")
-                                .args(["-sS", "-m", "4", "-A", "Mozilla/5.0", &surl])
-                                .output()
-                            {
-                                if o.status.success() {
-                                    for item in parse_suggest_json(&String::from_utf8_lossy(&o.stdout)) {
-                                        push_unique(item);
-                                    }
+                            let raw_sug = http_get_str(&surl, "", 4);
+                            if !raw_sug.is_empty() {
+                                for item in parse_suggest_json(&raw_sug) {
+                                    push_unique(item);
                                 }
                             }
                         }
@@ -857,6 +1068,10 @@ pub fn serve_http_ui(
                             "video/quicktime"
                         } else if low.ends_with(".ogv") {
                             "video/ogg"
+                        } else if low.ends_with(".m4a") {
+                            "audio/mp4"
+                        } else if low.ends_with(".mp3") {
+                            "audio/mpeg"
                         } else {
                             "video/mp4"
                         };
@@ -1000,25 +1215,17 @@ pub fn serve_http_ui(
                             ",creator&rows=12&output=json",
                         ]
                         .join("");
-                        let out = std::process::Command::new("curl")
-                            .args(["-sS", "-m", "10", "-A", "KorTube/0.2", &api_url])
-                            .output();
-                        match out {
-                            Ok(o) if o.status.success() => {
-                                let json = String::from_utf8_lossy(&o.stdout);
-                                write_resp(
-                                    &mut stream,
-                                    "200 OK",
-                                    "application/json",
-                                    if json.trim().starts_with('{') {
-                                        &json
-                                    } else {
-                                        "{\"response\":{\"docs\":[]}}"
-                                    },
-                                );
-                            }
-                            _ => write_resp(&mut stream, "200 OK", "application/json", "{\"response\":{\"docs\":[]}}"),
-                        }
+                        let json = http_get_str(&api_url, "", 10);
+                        write_resp(
+                            &mut stream,
+                            "200 OK",
+                            "application/json",
+                            if json.trim().starts_with('{') {
+                                &json
+                            } else {
+                                "{\"response\":{\"docs\":[]}}"
+                            },
+                        );
                     } else if method == "GET" && path_only == "/api/archive/video_url" {
                         let qm = parse_form_kv(query_str);
                         let id: String = qm
@@ -1030,26 +1237,21 @@ pub fn serve_http_ui(
                             return;
                         }
                         let api_url = ["https", "://archive.org/metadata/", &id].join("");
-                        let out = std::process::Command::new("curl")
-                            .args(["-sS", "-m", "10", "-A", "KorTube/0.2", &api_url])
-                            .output();
+                        let txt = http_get_str(&api_url, "", 10);
                         let mut mp4_name = String::new();
-                        if let Ok(o) = out {
-                            if o.status.success() {
-                                let txt = String::from_utf8_lossy(&o.stdout);
-                                let mut rest = txt.as_ref();
-                                while let Some(p) = rest.find("\"name\":\"") {
-                                    let sub = &rest[p + 8..];
-                                    if let Some(eq) = sub.find('"') {
-                                        let nm = &sub[..eq];
-                                        if nm.to_ascii_lowercase().ends_with(".mp4") {
-                                            mp4_name = nm.to_string();
-                                            break;
-                                        }
-                                        rest = &sub[eq..];
-                                    } else {
+                        if !txt.is_empty() {
+                            let mut rest = txt.as_str();
+                            while let Some(p) = rest.find("\"name\":\"") {
+                                let sub = &rest[p + 8..];
+                                if let Some(eq) = sub.find('"') {
+                                    let nm = &sub[..eq];
+                                    if nm.to_ascii_lowercase().ends_with(".mp4") {
+                                        mp4_name = nm.to_string();
                                         break;
                                     }
+                                    rest = &sub[eq..];
+                                } else {
+                                    break;
                                 }
                             }
                         }
@@ -1064,6 +1266,105 @@ pub fn serve_http_ui(
                             "application/json",
                             &format!("{{\"url\":\"{}\"}}", json_esc(&stream_url)),
                         );
+                    } else if method == "GET" && path_only == "/api/lyrics" {
+                        let qm = parse_form_kv(query_str);
+                        let title = qm.get("title").map(|s| s.as_str()).unwrap_or("");
+                        let artist = qm.get("artist").map(|s| s.as_str()).unwrap_or("");
+                        let out = fetch_synced_lyrics_json(title, artist);
+                        write_resp(&mut stream, "200 OK", "application/json", &out);
+                    } else if method == "GET" && path_only == "/api/music/home" {
+                        let (top_lang, _) = lib.lock().unwrap().top_taste();
+                        let reg_lang = if top_lang.is_empty() { "telugu" } else { top_lang.as_str() };
+                        let quick_q = format!("{reg_lang} hit video songs 2026");
+                        let audio_q = format!("{reg_lang} audio songs jukebox lofi");
+                        let live_q = "official music album live session 4k 2026";
+                        let h1 = std::thread::spawn(move || fetch_yt_feed(&quick_q, false, local_port));
+                        let h2 = std::thread::spawn(move || fetch_yt_feed(&audio_q, false, local_port));
+                        let h3 = std::thread::spawn(move || fetch_yt_feed(live_q, false, local_port));
+                        let quick = h1.join().unwrap_or_default();
+                        let audio = h2.join().unwrap_or_default();
+                        let live = h3.join().unwrap_or_default();
+                        let out = format!(
+                            "{{\"lang\":\"{}\",\"quick_picks\":[{}],\"audio_tracks\":[{}],\"albums_live\":[{}]}}",
+                            json_esc(reg_lang),
+                            cards_to_json(&quick),
+                            cards_to_json(&audio),
+                            cards_to_json(&live)
+                        );
+                        write_resp(&mut stream, "200 OK", "application/json", &out);
+                    } else if method == "POST" && path_only == "/api/download" {
+                        let f = parse_form_kv(&body);
+                        let url = f.get("url").map(|s| s.trim()).unwrap_or("");
+                        let title = f.get("title").map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("KorTube Download");
+                        let channel = f.get("channel").map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("Offline Library");
+                        let mtype = if f.get("media_type").map(|s| s.as_str()) == Some("audio") {
+                            "audio"
+                        } else {
+                            "video"
+                        };
+                        if !is_safe_remote_media_url(url) {
+                            write_resp(&mut stream, "400 Bad Request", "application/json", "{\"ok\":false,\"error\":\"Invalid or unsafe media URL\"}");
+                            return;
+                        }
+                        let bytes = match http_get_bytes(url, "", 25) {
+                            Some(b) if !b.is_empty() && b.len() <= 64 * 1024 * 1024 => b,
+                            Some(_) => {
+                                write_resp(&mut stream, "413 Payload Too Large", "application/json", "{\"ok\":false,\"error\":\"File exceeds 64MB offline cap\"}");
+                                return;
+                            }
+                            None => {
+                                write_resp(&mut stream, "502 Bad Gateway", "application/json", "{\"ok\":false,\"error\":\"Failed to download remote media\"}");
+                                return;
+                            }
+                        };
+                        let folder = if mtype == "audio" { "Downloads Audio" } else { "Downloads Video" };
+                        let ext = if mtype == "audio" {
+                            if url.to_ascii_lowercase().contains(".mp3") { "mp3" } else { "m4a" }
+                        } else if url.to_ascii_lowercase().contains(".webm") {
+                            "webm"
+                        } else {
+                            "mp4"
+                        };
+                        let safe_name: String = title
+                            .chars()
+                            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                            .take(48)
+                            .collect();
+                        let dl_dir = user_dir.join("downloads").join(mtype);
+                        let _ = fs::create_dir_all(&dl_dir);
+                        let ts = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(1);
+                        let dest = dl_dir.join(format!("{safe_name}_{ts}.{ext}"));
+                        if fs::write(&dest, &bytes).is_err() {
+                            write_resp(&mut stream, "500 Internal Server Error", "application/json", "{\"ok\":false,\"error\":\"Failed writing offline file\"}");
+                            return;
+                        }
+                        let dest_str = dest.to_string_lossy().to_string();
+                        let codec = if mtype == "audio" { "AUDIO DL" } else { "MP4 DL" };
+                        let sz = bytes.len() as u64;
+                        let mut st = lib.lock().unwrap();
+                        let rcpt = format!("mldsa65:dl-{ts}");
+                        let _ = st.append_op(
+                            "SCAN",
+                            &[
+                                title.to_string(),
+                                channel.to_string(),
+                                folder.to_string(),
+                                sz.to_string(),
+                                "0".into(),
+                                dest_str.clone(),
+                                codec.to_string(),
+                                rcpt,
+                            ],
+                        );
+                        let loc_id = st.videos.keys().last().copied().unwrap_or(1);
+                        let json = format!(
+                            "{{\"ok\":true,\"id\":\"loc-{loc_id}\",\"folder\":\"{}\",\"size_bytes\":{sz},\"media_type\":\"{mtype}\"}}",
+                            json_esc(folder)
+                        );
+                        write_resp(&mut stream, "200 OK", "application/json", &json);
                     } else if method == "GET" && path_only == "/api/ui_state" {
                         let sf = user_dir.join("ui_state.json");
                         let txt = fs::read_to_string(&sf).unwrap_or_else(|_| "{}".into());
@@ -1078,7 +1379,13 @@ pub fn serve_http_ui(
                         }
                         write_resp(&mut stream, "200 OK", "text/plain", "OK");
                     } else if method == "GET" && path_only == "/api/native/status" {
-                        write_resp(&mut stream, "200 OK", "application/json", "{\"native\":false,\"android\":false}");
+                        let is_and = NATIVE_ANDROID_MODE.load(Ordering::SeqCst);
+                        write_resp(
+                            &mut stream,
+                            "200 OK",
+                            "application/json",
+                            &format!("{{\"native\":true,\"android\":{is_and},\"rust_so\":{is_and}}}"),
+                        );
                     } else if method == "GET" && path_only == "/api/verify" {
                         match verify_wal_ledger(&user_dir) {
                             Ok((n, h)) => write_resp(&mut stream, "200 OK", "text/plain", &format!("WAL VALID ({n} ops, head={})", &h[..12])),

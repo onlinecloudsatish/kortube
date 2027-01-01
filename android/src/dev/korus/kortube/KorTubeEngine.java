@@ -834,9 +834,18 @@ public class KorTubeEngine {
                     writeFileString(store.uiStateFile, raw.trim());
                 }
                 writeResp(rawOut, "200 OK", "text/plain", "OK");
+            } else if ("GET".equals(method) && "/api/lyrics".equals(pathOnly)) {
+                Map<String, String> qm = parseFormKv(queryStr);
+                writeResp(rawOut, "200 OK", "application/json",
+                        fetchSyncedLyricsJson(qm.getOrDefault("title", ""), qm.getOrDefault("artist", "")));
+            } else if ("GET".equals(method) && "/api/music/home".equals(pathOnly)) {
+                writeResp(rawOut, "200 OK", "application/json", buildMusicHomeJson(store));
+            } else if ("POST".equals(method) && "/api/download".equals(pathOnly)) {
+                Map<String, String> f = parseFormKv(body);
+                handleDownload(rawOut, store, f);
             } else if ("GET".equals(method) && "/api/native/status".equals(pathOnly)) {
                 writeResp(rawOut, "200 OK", "application/json",
-                        "{\"native\":true,\"android\":" + (androidEnv ? "true" : "false") + "}");
+                        "{\"native\":true,\"android\":" + (androidEnv ? "true" : "false") + ",\"rust_so\":false}");
             } else if ("GET".equals(method) && "/api/verify".equals(pathOnly)) {
                 long curSeq;
                 String curHead;
@@ -1724,6 +1733,248 @@ public class KorTubeEngine {
         }
     }
 
+    private static boolean isSafeRemoteMediaUrl(String raw) {
+        if (raw == null) return false;
+        String u = raw.trim();
+        if (!u.startsWith("http://") && !u.startsWith("https://")) return false;
+        try {
+            URL parsed = new URL(u);
+            String host = parsed.getHost();
+            if (host == null || host.isEmpty()) return false;
+            String hl = host.toLowerCase(Locale.ROOT);
+            if ("localhost".equals(hl) || hl.endsWith(".localhost") || "::1".equals(hl) || "[::1]".equals(hl)
+                    || "0.0.0.0".equals(hl) || hl.startsWith("127.") || hl.startsWith("10.")
+                    || hl.startsWith("192.168.") || hl.startsWith("169.254.")) {
+                return false;
+            }
+            if (hl.startsWith("172.")) {
+                String[] parts = hl.split("\\.");
+                if (parts.length >= 2) {
+                    int oct = (int) parseLongSafe(parts[1], -1L);
+                    if (oct >= 16 && oct <= 31) return false;
+                }
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static String extractJsonEscapedField(String raw, String key) {
+        if (raw == null) return "";
+        String pat = "\"" + key + "\":\"";
+        int p = raw.indexOf(pat);
+        if (p < 0) return "";
+        int i = p + pat.length();
+        StringBuilder sb = new StringBuilder();
+        boolean esc = false;
+        while (i < raw.length()) {
+            char c = raw.charAt(i++);
+            if (esc) {
+                esc = false;
+                if (c == 'n') sb.append('\n');
+                else if (c == 'r') sb.append('\r');
+                else if (c == 't') sb.append('\t');
+                else if (c == 'u' && i + 4 <= raw.length()) {
+                    try {
+                        sb.append((char) Integer.parseInt(raw.substring(i, i + 4), 16));
+                        i += 4;
+                    } catch (NumberFormatException ignored) {}
+                } else {
+                    sb.append(c);
+                }
+            } else if (c == '\\') {
+                esc = true;
+            } else if (c == '"') {
+                break;
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private String fetchSyncedLyricsJson(String rawTitle, String rawArtist) {
+        String cleanTitle = rawTitle == null ? "" : rawTitle
+                .replaceAll("\\([^)]*\\)", " ")
+                .replaceAll("\\[[^\\]]*\\]", " ")
+                .replaceAll("\\|.*$", "")
+                .replaceAll("(?i)\\b(official|video|song|full|4k|hd|lyrical|audio|jukebox)\\b", " ")
+                .replaceAll("\\s+", " ").trim();
+        String artist = rawArtist == null ? "" : rawArtist
+                .replaceAll("(?i)\\b(music|official|vevo|india|south)\\b", " ")
+                .replaceAll("\\s+", " ").trim();
+        String query = (cleanTitle + " " + artist).trim();
+        if (query.isEmpty()) {
+            return "{\"found\":false,\"synced\":false,\"query\":\"\",\"lines\":[]}";
+        }
+        String resp = null;
+        try {
+            String url = "https://lrclib.net/api/search?q=" + URLEncoder.encode(query, "UTF-8");
+            resp = httpGet(url, null, 7000);
+        } catch (Exception ignored) {
+        }
+        if (resp == null || resp.trim().isEmpty() || "[]".equals(resp.trim())) {
+            return "{\"found\":false,\"synced\":false,\"query\":\"" + jsonEsc(query) + "\",\"lines\":[]}";
+        }
+        String synced = extractJsonEscapedField(resp, "syncedLyrics");
+        String plain = extractJsonEscapedField(resp, "plainLyrics");
+        boolean isSynced = false;
+        List<double[]> times = new ArrayList<>();
+        List<String> texts = new ArrayList<>();
+
+        if (!synced.trim().isEmpty()) {
+            isSynced = true;
+            for (String line : synced.split("\\r?\\n")) {
+                String t = line.trim();
+                if (!t.startsWith("[")) continue;
+                int close = t.indexOf(']');
+                if (close <= 1) continue;
+                String ts = t.substring(1, close);
+                String txt = t.substring(close + 1).trim();
+                if (txt.isEmpty()) continue;
+                String[] mp = ts.split(":");
+                if (mp.length != 2) continue;
+                try {
+                    double m = Double.parseDouble(mp[0]);
+                    double s = Double.parseDouble(mp[1]);
+                    times.add(new double[]{m * 60.0 + s});
+                    texts.add(txt);
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        if (texts.isEmpty() && !plain.trim().isEmpty()) {
+            isSynced = false;
+            double tSec = 0.0;
+            for (String line : plain.split("\\r?\\n")) {
+                String txt = line.trim();
+                if (txt.isEmpty()) continue;
+                times.add(new double[]{tSec});
+                texts.add(txt);
+                tSec += 4.0;
+                if (texts.size() >= 120) break;
+            }
+        }
+
+        StringBuilder linesJson = new StringBuilder("[");
+        for (int i = 0; i < texts.size(); i++) {
+            if (i > 0) linesJson.append(',');
+            linesJson.append("{\"sec\":")
+                    .append(String.format(Locale.ROOT, "%.2f", times.get(i)[0]))
+                    .append(",\"text\":\"").append(jsonEsc(texts.get(i))).append("\"}");
+        }
+        linesJson.append(']');
+        return "{\"found\":" + (!texts.isEmpty()) + ",\"synced\":" + isSynced
+                + ",\"query\":\"" + jsonEsc(query) + "\",\"lines\":" + linesJson + "}";
+    }
+
+    private String buildMusicHomeJson(ProfileStore store) {
+        String[] tt;
+        synchronized (store) {
+            tt = store.topTaste();
+        }
+        String lang = (tt[0] == null || tt[0].isEmpty()) ? "telugu" : tt[0];
+        String q1 = lang + " hit songs video audio 2026";
+        String q2 = lang + " audio tracks jukebox full songs";
+        String q3 = lang + " full album lyrical jukebox";
+        List<YtCard> qp = fetchYtFeedCards(q1, false);
+        List<YtCard> at = fetchYtFeedCards(q2, false);
+        List<YtCard> al = fetchYtFeedCards(q3, false);
+        if (qp.size() > 10) qp = qp.subList(0, 10);
+        if (at.size() > 10) at = at.subList(0, 10);
+        if (al.size() > 10) al = al.subList(0, 10);
+        return "{\"lang\":\"" + jsonEsc(lang)
+                + "\",\"quick_picks\":[" + cardsToJsonArray(qp)
+                + "],\"audio_tracks\":[" + cardsToJsonArray(at)
+                + "],\"albums_live\":[" + cardsToJsonArray(al) + "]}";
+    }
+
+    private void handleDownload(OutputStream rawOut, ProfileStore store, Map<String, String> f) throws IOException {
+        String rawUrl = f.getOrDefault("url", "").trim();
+        String title = f.getOrDefault("title", "Offline Media").trim();
+        if (title.isEmpty()) title = "Offline Media";
+        String channel = f.getOrDefault("channel", "KorTube Offline").trim();
+        if (channel.isEmpty()) channel = "KorTube Offline";
+        String mediaType = f.getOrDefault("media_type", "video").trim().toLowerCase(Locale.ROOT);
+        boolean isAudio = "audio".equals(mediaType);
+        String folder = isAudio ? "Downloads Audio" : "Downloads Video";
+
+        if (!isSafeRemoteMediaUrl(rawUrl)) {
+            writeResp(rawOut, "400 Bad Request", "application/json",
+                    "{\"ok\":false,\"error\":\"blocked_url\"}");
+            return;
+        }
+        String ext = isAudio ? "m4a" : "mp4";
+        if (rawUrl.toLowerCase(Locale.ROOT).contains(".webm")) ext = "webm";
+        else if (rawUrl.toLowerCase(Locale.ROOT).contains(".mp3")) ext = "mp3";
+
+        File dlDir = new File(store.userDir, "downloads");
+        if (!dlDir.exists()) dlDir.mkdirs();
+        String safeSlug = title.replaceAll("[^A-Za-z0-9._-]+", "_");
+        if (safeSlug.length() > 48) safeSlug = safeSlug.substring(0, 48);
+        if (safeSlug.isEmpty()) safeSlug = "media";
+        File outFile = new File(dlDir, safeSlug + "_" + System.currentTimeMillis() + "." + ext);
+
+        HttpURLConnection conn = null;
+        long total = 0L;
+        final long maxBytes = 64L * 1024L * 1024L;
+        try {
+            URL u = new URL(rawUrl);
+            conn = (HttpURLConnection) u.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(15000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                writeResp(rawOut, "502 Bad Gateway", "application/json",
+                        "{\"ok\":false,\"error\":\"upstream_http_" + code + "\"}");
+                return;
+            }
+            try (InputStream is = new BufferedInputStream(conn.getInputStream());
+                 FileOutputStream fos = new FileOutputStream(outFile)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = is.read(buf)) >= 0) {
+                    if (total + n > maxBytes) {
+                        outFile.delete();
+                        writeResp(rawOut, "413 Payload Too Large", "application/json",
+                                "{\"ok\":false,\"error\":\"too_large\"}");
+                        return;
+                    }
+                    fos.write(buf, 0, n);
+                    total += n;
+                }
+            }
+        } catch (IOException e) {
+            outFile.delete();
+            writeResp(rawOut, "502 Bad Gateway", "application/json",
+                    "{\"ok\":false,\"error\":\"download_failed\"}");
+            return;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        if (total == 0L) {
+            outFile.delete();
+            writeResp(rawOut, "502 Bad Gateway", "application/json",
+                    "{\"ok\":false,\"error\":\"empty_body\"}");
+            return;
+        }
+        String codec = ext.toUpperCase(Locale.ROOT);
+        long vidId;
+        synchronized (store) {
+            store.appendWalOp("SCAN", Arrays.asList(
+                    outFile.getAbsolutePath(), title, channel, folder, codec, Long.toString(total), "0"));
+            Long got = store.pathToId.get(outFile.getAbsolutePath());
+            vidId = got != null ? got : 1L;
+        }
+        writeResp(rawOut, "200 OK", "application/json",
+                "{\"ok\":true,\"id\":\"loc-" + vidId + "\",\"folder\":\"" + jsonEsc(folder)
+                        + "\",\"size_bytes\":" + total + "}");
+    }
+
     private static Map<String, String> parseFormKv(String body) {
         Map<String, String> m = new LinkedHashMap<>();
         if (body == null || body.isEmpty()) return m;
@@ -2013,6 +2264,23 @@ public class KorTubeEngine {
             String stateA2 = httpGetTok("http://localhost:" + port2 + "/api/state", tokA2, 5000);
             if (stateA2 == null || !stateA2.contains("telCom1")) {
                 throw new AssertionError("user A WAL persistence failed across restart: " + stateA2);
+            }
+            String stNat = httpGetTok("http://127.0.0.1:" + port2 + "/api/native/status", "", 3000);
+            if (stNat == null || !stNat.contains("\"native\":true")) {
+                throw new AssertionError("native status failed: " + stNat);
+            }
+            String lyr = httpGetTok("http://127.0.0.1:" + port2 + "/api/lyrics?title=", "", 3000);
+            if (lyr == null || !lyr.contains("\"lines\":[]")) {
+                throw new AssertionError("lyrics endpoint failed: " + lyr);
+            }
+            try {
+                httpPostForm("http://127.0.0.1:" + port2 + "/api/download",
+                        "url=http://127.0.0.1:9999/bad.mp4&title=Bad&media_type=video", "");
+                throw new AssertionError("download should have blocked loopback SSRF URL");
+            } catch (IOException expected) {
+                if (!expected.getMessage().contains("HTTP 400")) {
+                    throw new AssertionError("expected HTTP 400 on SSRF download: " + expected.getMessage());
+                }
             }
             eng2.stop();
             deleteRec(tmp);

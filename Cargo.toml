@@ -1,9 +1,17 @@
 [package]
 name = "kortube"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "KorTube — Ultra-Light YouTube Alternative & 4K/MP4/Embed Video Platform in Korus + pure-Rust std"
+description = "KorTube — Ultra-Light YouTube & Music Alternative in Korus + pure-Rust std + Android NDK"
 license = "MIT"
+
+[lib]
+name = "kortube"
+crate-type = ["rlib", "staticlib"]
+
+[[bin]]
+name = "kortube"
+path = "src/main.rs"
 
 [profile.release]
 opt-level = "z"

@@ -6,6 +6,7 @@ import android.content.ContentResolver;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetFileDescriptor;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
@@ -32,7 +33,13 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 public class MainActivity extends Activity {
 
@@ -44,8 +51,39 @@ public class MainActivity extends Activity {
     private WebChromeClient.CustomViewCallback customViewCallback;
 
     private KorTubeEngine engine;
+    private boolean usingNativeRust = false;
+    private volatile boolean playingAudio = false;
     private int currentPort = 17900;
     private OnBackInvokedCallback backCallback;
+
+    public class KtAndroidJsBridge {
+        @android.webkit.JavascriptInterface
+        public boolean isPipSupported() {
+            return Build.VERSION.SDK_INT >= 26;
+        }
+
+        @android.webkit.JavascriptInterface
+        public void setPlayingAudio(boolean playing) {
+            playingAudio = playing;
+        }
+
+        @android.webkit.JavascriptInterface
+        public void enterPip() {
+            runOnUiThread(() -> enterAndroidPipMode());
+        }
+    }
+
+    private void enterAndroidPipMode() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                android.app.PictureInPictureParams params =
+                        new android.app.PictureInPictureParams.Builder()
+                                .setAspectRatio(new android.util.Rational(16, 9))
+                                .build();
+                enterPictureInPictureMode(params);
+            } catch (Throwable ignored) {}
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -58,7 +96,7 @@ public class MainActivity extends Activity {
         rootLayout = new FrameLayout(this);
         rootLayout.setBackgroundColor(bg);
         rootLayout.setOnApplyWindowInsetsListener((v, insets) -> {
-            if (customVideoView != null) {
+            if (customVideoView != null || (Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode())) {
                 v.setPadding(0, 0, 0, 0);
                 return insets;
             }
@@ -78,15 +116,28 @@ public class MainActivity extends Activity {
         setContentView(rootLayout);
         rootLayout.requestApplyInsets();
 
-        byte[] htmlBytes = loadAssetBytes("index.html");
-        engine = new KorTubeEngine(getFilesDir(), htmlBytes, true);
-        engine.setMediaScanHook(this::scanMediaStoreVideos);
-        engine.setStreamOpener(this::openContentStream);
-
-        try {
-            currentPort = engine.start(17900);
-        } catch (IOException e) {
-            currentPort = 17900;
+        int nativePort = -1;
+        if (NativeBridge.isNativeLoaded()) {
+            try {
+                nativePort = NativeBridge.nativeStartServer(
+                        getFilesDir().getAbsolutePath(), "127.0.0.1:17900");
+            } catch (Throwable ignored) {
+                nativePort = -1;
+            }
+        }
+        if (nativePort > 0) {
+            usingNativeRust = true;
+            currentPort = nativePort;
+        } else {
+            byte[] htmlBytes = loadAssetBytes("index.html");
+            engine = new KorTubeEngine(getFilesDir(), htmlBytes, true);
+            engine.setMediaScanHook(this::scanMediaStoreVideos);
+            engine.setStreamOpener(this::openContentStream);
+            try {
+                currentPort = engine.start(17900);
+            } catch (IOException e) {
+                currentPort = 17900;
+            }
         }
 
         setupWebView();
@@ -122,6 +173,7 @@ public class MainActivity extends Activity {
         s.setSupportZoom(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         s.setUserAgentString(s.getUserAgentString().replace("; wv)", ")"));
+        wv.addJavascriptInterface(new KtAndroidJsBridge(), "KtAndroid");
 
         wv.setWebViewClient(new WebViewClient() {
             @Override
@@ -288,6 +340,7 @@ public class MainActivity extends Activity {
             return 0;
         }
         int added = 0;
+        Set<String> nativeDirs = new LinkedHashSet<>();
         ContentResolver cr = getContentResolver();
         String[] proj = {
                 MediaStore.Video.Media._ID,
@@ -296,7 +349,8 @@ public class MainActivity extends Activity {
                 MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
                 MediaStore.Video.Media.MIME_TYPE,
                 MediaStore.Video.Media.SIZE,
-                MediaStore.Video.Media.DURATION
+                MediaStore.Video.Media.DURATION,
+                MediaStore.Video.Media.DATA
         };
         try (Cursor c = cr.query(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
@@ -313,9 +367,21 @@ public class MainActivity extends Activity {
                 int iMime = c.getColumnIndex(MediaStore.Video.Media.MIME_TYPE);
                 int iSize = c.getColumnIndex(MediaStore.Video.Media.SIZE);
                 int iDur = c.getColumnIndex(MediaStore.Video.Media.DURATION);
+                int iData = c.getColumnIndex(MediaStore.Video.Media.DATA);
                 while (c.moveToNext() && added < 200) {
                     long vidId = iId >= 0 ? c.getLong(iId) : 0L;
                     if (vidId <= 0L) continue;
+                    String dataPath = iData >= 0 ? c.getString(iData) : null;
+                    if (usingNativeRust) {
+                        if (dataPath != null && !dataPath.isEmpty()) {
+                            File parent = new File(dataPath).getParentFile();
+                            if (parent != null && parent.isDirectory() && parent.canRead()) {
+                                nativeDirs.add(parent.getAbsolutePath());
+                            }
+                        }
+                        continue;
+                    }
+                    if (engine == null) continue;
                     Uri itemUri = Uri.withAppendedPath(
                             MediaStore.Video.Media.EXTERNAL_CONTENT_URI, Long.toString(vidId));
                     String title = iTitle >= 0 ? c.getString(iTitle) : null;
@@ -340,7 +406,34 @@ public class MainActivity extends Activity {
             }
         } catch (Throwable ignored) {
         }
+        if (usingNativeRust && !nativeDirs.isEmpty()) {
+            for (String d : nativeDirs) {
+                if (postFormScan(d)) added++;
+            }
+        }
         return added;
+    }
+
+    private boolean postFormScan(String dirPath) {
+        HttpURLConnection conn = null;
+        try {
+            URL u = new URL("http://127.0.0.1:" + currentPort + "/api/scan");
+            conn = (HttpURLConnection) u.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(2000);
+            conn.setReadTimeout(3000);
+            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+            byte[] payload = ("dir=" + URLEncoder.encode(dirPath, "UTF-8")).getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+            }
+            return conn.getResponseCode() == 200;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     private KorTubeEngine.StreamData openContentStream(String uriStr) throws IOException {
@@ -391,10 +484,31 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
-        if (webView != null) {
+        boolean keepActive = playingAudio || (Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode());
+        if (webView != null && !keepActive) {
             webView.onPause();
         }
         super.onPause();
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (playingAudio && Build.VERSION.SDK_INT >= 26) {
+            enterAndroidPipMode();
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        if (webView != null) {
+            final String js = "window.__ktSetPipUi && window.__ktSetPipUi(" + isInPictureInPictureMode + ");";
+            webView.post(() -> webView.evaluateJavascript(js, null));
+        }
+        if (rootLayout != null) {
+            rootLayout.post(() -> rootLayout.requestApplyInsets());
+        }
     }
 
     @Override
@@ -411,6 +525,11 @@ public class MainActivity extends Activity {
                 webView.destroy();
             } catch (Throwable ignored) {}
             webView = null;
+        }
+        if (usingNativeRust) {
+            try {
+                NativeBridge.nativeStopServer(currentPort);
+            } catch (Throwable ignored) {}
         }
         if (engine != null) {
             engine.stop();

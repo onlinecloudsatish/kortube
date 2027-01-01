@@ -441,6 +441,69 @@ def test_web_desktop(repo_dir: str, sample_mp4_src: str) -> None:
                     page.wait_for_selector("#view-home", state="visible", timeout=5000)
             print("[WEB 14] All 7 screen classes (6.0\"-6.7\" Phones, 24\"-75\" TVs, Projector + D-Pad nav) passed with 0 overflow")
 
+            # 15. Music Hub, Spinning Vinyl Visualizer, Live Synced Lyrics, Quality/CC, Ctrl+K Palette & Offline Downloads Split
+            page.set_viewport_size({"width": 1440, "height": 900})
+            if page.evaluate("document.body.classList.contains('tv-mode')"):
+                page.evaluate("() => { document.body.classList.remove('tv-mode'); localStorage.setItem('kt_tv_mode','0'); }")
+            page.click("#nv-music")
+            page.wait_for_selector("#view-music", state="visible", timeout=5000)
+            page.wait_for_selector("#grid-music-qp .v-card", timeout=25000)
+            page.locator("#grid-music-qp .v-card").first.click()
+            page.wait_for_selector("#view-watch", state="visible", timeout=8000)
+            page.wait_for_selector("#vinyl-overlay.open", timeout=5000)
+            assert page.locator("#vinyl-bars .vinyl-bar").count() == 18, "Expected 18 crimson equalizer bars in Vinyl mode"
+            page.click("#btn-lyrics")
+            page.wait_for_selector("#w-lyrics-card", state="visible", timeout=5000)
+            lyr_chk = json.loads(urllib.request.urlopen(f"{base_url}/api/lyrics?title=Shape+of+You&artist=Ed+Sheeran", timeout=10).read().decode())
+            assert "lines" in lyr_chk, f"Unexpected lyrics response: {lyr_chk}"
+            page.select_option("#w-quality", "hd720")
+            page.click("#btn-cc")
+            page.keyboard.press("Control+k")
+            page.wait_for_selector("#modal-palette.open", timeout=5000)
+            page.fill("#pal-input", "Downloads")
+            assert page.locator("#pal-list .pal-item").count() >= 2
+            page.keyboard.press("Escape")
+            assert not page.is_visible("#modal-palette")
+
+            dl_ok = page.evaluate("""async () => {
+                const tok = localStorage.getItem('kt_auth_tok') || '';
+                const urls = [
+                    'https://archive.org/download/facebook-254784145170699/254784145170699.ia.mp4',
+                    'https://archive.org/download/cosny-Mayor_Ben_Walsh_Community_Briefing/Mayor_Ben_Walsh_Community_Briefing.mp4'
+                ];
+                let gotVid = false, gotAud = false;
+                for (const u of urls) {
+                    const rv = await fetch('/api/download', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/x-www-form-urlencoded', 'X-KorTube-Token': tok},
+                        body: 'url=' + encodeURIComponent(u) + '&title=Offline_Test_Video&channel=Archive&media_type=video'
+                    }).then(r => r.json()).catch(() => null);
+                    const ra = await fetch('/api/download', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/x-www-form-urlencoded', 'X-KorTube-Token': tok},
+                        body: 'url=' + encodeURIComponent(u) + '&title=Offline_Test_Audio&channel=Archive&media_type=audio'
+                    }).then(r => r.json()).catch(() => null);
+                    if (rv && rv.ok && rv.folder === 'Downloads Video') gotVid = true;
+                    if (ra && ra.ok && ra.folder === 'Downloads Audio') gotAud = true;
+                    if (gotVid && gotAud) break;
+                }
+                return gotVid && gotAud;
+            }""")
+            assert dl_ok, "Expected real offline video & audio download to succeed"
+            page.click("#nv-lib")
+            page.wait_for_selector("#view-lib", state="visible", timeout=5000)
+            page.click('[data-libtab="dl-video"]')
+            page.wait_for_function("() => document.querySelector('#grid-lib').textContent.includes('Offline_Test_Video')", timeout=8000)
+            page.click('[data-libtab="dl-audio"]')
+            page.wait_for_function("() => document.querySelector('#grid-lib').textContent.includes('Offline_Test_Audio')", timeout=8000)
+            page.click('[data-libtab="dl-video"]')
+            range_206_seen.clear()
+            page.locator("#grid-lib .v-card").first.click()
+            page.wait_for_selector("#view-watch", state="visible", timeout=5000)
+            page.wait_for_function("() => document.querySelector('#html5-vid').readyState >= 2", timeout=15000)
+            assert range_206_seen, "Offline downloaded video did not stream with HTTP 206 Partial Content"
+            print("[WEB 15] Music Hub, Vinyl Visualizer, Lyrics, Quality/CC, Ctrl+K Palette & Offline Video/Audio Downloads verified")
+
             assert not page_errors, f"Web UI page errors: {page_errors}"
             assert not local_http_errors, f"Web UI local HTTP errors: {local_http_errors}"
             browser.close()
@@ -457,22 +520,44 @@ def test_apk_mobile_live(repo_dir: str, sample_mp4_src: str) -> None:
     apk_path = os.path.join(repo_dir, "dist", "kortube.apk")
     assert os.path.exists(apk_path), f"Missing APK: {apk_path}"
 
-    # Verify APK packaging & manifest badging
+    # Verify APK packaging, multi-ABI native Rust .so libraries, & manifest badging
     with zipfile.ZipFile(apk_path, "r") as zf:
         names = set(zf.namelist())
-        for req_name in ["AndroidManifest.xml", "classes.dex", "assets/index.html", "resources.arsc"]:
+        for req_name in [
+            "AndroidManifest.xml",
+            "classes.dex",
+            "assets/index.html",
+            "resources.arsc",
+            "lib/arm64-v8a/libkortube.so",
+            "lib/armeabi-v7a/libkortube.so",
+            "lib/x86_64/libkortube.so",
+        ]:
             assert req_name in names, f"APK missing {req_name}"
+        for abi_so in [
+            "lib/arm64-v8a/libkortube.so",
+            "lib/armeabi-v7a/libkortube.so",
+            "lib/x86_64/libkortube.so",
+        ]:
+            sz = zf.getinfo(abi_so).file_size
+            assert sz > 1_000_000, f"Expected compiled Rust .so > 1MB for {abi_so}, got {sz}"
         apk_html = zf.read("assets/index.html")
-        assert b"KorTube" in apk_html and b"__ktHandleBack" in apk_html and b"btn-auth" in apk_html
+        assert (
+            b"KorTube" in apk_html
+            and b"__ktHandleBack" in apk_html
+            and b"KtAndroid" in apk_html
+            and b"view-music" in apk_html
+            and b"vinyl-overlay" in apk_html
+            and b"w-lyrics-card" in apk_html
+        )
     badging = subprocess.check_output(
         ["/opt/android-sdk/build-tools/35.0.0/aapt2", "dump", "badging", apk_path], text=True
     )
     assert "package: name='dev.korus.kortube'" in badging
-    assert "versionCode='2'" in badging and "versionName='0.2.0'" in badging, f"Expected v0.2.0 in badging:\n{badging}"
+    assert "versionCode='3'" in badging and "versionName='0.3.0'" in badging, f"Expected v0.3.0 in badging:\n{badging}"
     assert "launchable-activity: name='dev.korus.kortube.MainActivity'" in badging, f"Missing launchable-activity in badging:\n{badging}"
     assert "leanback-launchable-activity: name='dev.korus.kortube.MainActivity'" in badging, f"Missing TV Leanback launcher in badging:\n{badging}"
     assert "android.permission.READ_MEDIA_VIDEO" in badging
-    print("[APK 1] APK v0.2.0 zip/dex/assets/manifest, launchable-activity, Leanback TV & READ_MEDIA_VIDEO verified")
+    print("[APK 1] APK v0.3.0 multi-ABI native Rust .so libs (arm64/armv7/x86_64), PiP, Leanback TV & READ_MEDIA_VIDEO verified")
 
     classes_dir = os.path.join(repo_dir, "android", "build", "classes")
     jtmp = tempfile.mkdtemp(prefix="kt-apk-live-")
@@ -618,7 +703,12 @@ public class ApkLiveHarness {
                 )
                 assert page.evaluate("window.__ktHandleBack()") is True
                 assert not page.is_visible("#modal-settings")
-                print("[APK 4] Mobile auto Mini-Player while searching, drawer, Native APK badge, and WAL verified")
+
+                page.click("#mb-music")
+                page.wait_for_selector("#view-music", state="visible", timeout=5000)
+                page.wait_for_selector("#grid-music-qp .v-card", timeout=20000)
+                assert page.evaluate("() => document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+                print("[APK 4] Mobile auto Mini-Player while searching, drawer, Native APK badge, Music Hub, and WAL verified")
 
                 # YouTube Watch + Comment on Mobile APK UI
                 page.click("#mb-home")

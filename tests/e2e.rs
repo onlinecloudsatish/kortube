@@ -271,3 +271,39 @@ fn e2e_kortube_auth_db_isolation_and_telugu_recommendations() {
     let _ = c2.wait();
     let _ = fs::remove_dir_all(&ws);
 }
+
+#[test]
+fn e2e_kortube_v030_music_lyrics_and_download_guard() {
+    let ws = tmp_dir("v030_ws");
+    let bin = env!("CARGO_BIN_EXE_kortube");
+    let (mut child, addr) = spawn_kortube_ui(bin, &ws);
+
+    let nat = http_req(&addr, "GET /api/native/status HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(nat.contains("\"native\":true"), "bad native status: {nat}");
+
+    let lyr = http_req(&addr, "GET /api/lyrics?title= HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(lyr.contains("\"lines\":[]"), "empty lyrics query failed: {lyr}");
+
+    let mus = http_req(&addr, "GET /api/music/home HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(
+        mus.contains("\"quick_picks\"") && mus.contains("\"audio_tracks\"") && mus.contains("\"albums_live\""),
+        "music home schema invalid: {mus}"
+    );
+
+    let bad_dl = "url=http://127.0.0.1:9999/bad.mp4&title=Bad&media_type=video";
+    let dl_resp = http_req(
+        &addr,
+        &format!(
+            "POST /api/download HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{bad_dl}",
+            bad_dl.len()
+        ),
+    );
+    assert!(
+        dl_resp.contains("400 Bad Request") && dl_resp.contains("unsafe media URL"),
+        "expected SSRF guard to block loopback URL: {dl_resp}"
+    );
+
+    let _ = http_req(&addr, "GET /shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&ws);
+}
