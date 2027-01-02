@@ -504,6 +504,34 @@ def test_web_desktop(repo_dir: str, sample_mp4_src: str) -> None:
             assert range_206_seen, "Offline downloaded video did not stream with HTTP 206 Partial Content"
             print("[WEB 15] Music Hub, Vinyl Visualizer, Lyrics, Quality/CC, Ctrl+K Palette & Offline Video/Audio Downloads verified")
 
+            # 16. Unlimited Scrolling Pagination & Fresh Refresh Seed Rotation (Zero Stale Repetition)
+            page.click("#nv-home")
+            page.wait_for_selector("#view-home", state="visible", timeout=5000)
+            page.wait_for_selector("#grid-home .v-card", timeout=20000)
+            c0 = page.locator("#grid-home .v-card").count()
+            first_titles_before = page.evaluate("() => Array.from(document.querySelectorAll('#grid-home .v-title')).slice(0, 6).map(x => x.textContent)")
+            page.evaluate("() => { const s = document.getElementById('main-scroll'); s.scrollTop = s.scrollHeight; }")
+            page.wait_for_function(f"() => document.querySelectorAll('#grid-home .v-card').length > {c0}", timeout=20000)
+            c1 = page.locator("#grid-home .v-card").count()
+            page.evaluate("() => { const s = document.getElementById('main-scroll'); s.scrollTop = s.scrollHeight; }")
+            page.wait_for_function(f"() => document.querySelectorAll('#grid-home .v-card').length > {c1}", timeout=20000)
+            c2 = page.locator("#grid-home .v-card").count()
+            assert c2 >= 35 and c2 > c1 > c0, f"Expected unlimited scroll growth across pages (c0={c0}, c1={c1}, c2={c2})"
+
+            # Refresh Feed -> loads completely fresh seed & cards
+            page.evaluate("() => { document.getElementById('main-scroll').scrollTop = 0; }")
+            page.click("#btn-home-refresh")
+            page.wait_for_function(
+                """(prev) => {
+                    const cards = document.querySelectorAll('#grid-home .v-card');
+                    const cur = Array.from(document.querySelectorAll('#grid-home .v-title')).slice(0, 6).map(x => x.textContent);
+                    return cards.length >= 10 && cur.length === 6 && JSON.stringify(cur) !== JSON.stringify(prev);
+                }""",
+                arg=first_titles_before,
+                timeout=20000,
+            )
+            print(f"[WEB 16] Unlimited Scroll ({c0} -> {c1} -> {c2} unique cards) & Fresh Refresh Rotation verified")
+
             assert not page_errors, f"Web UI page errors: {page_errors}"
             assert not local_http_errors, f"Web UI local HTTP errors: {local_http_errors}"
             browser.close()

@@ -40,13 +40,26 @@ public final class NativeBridge {
         try {
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("GET");
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(20000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0");
-            if (referer != null && !referer.isEmpty()) {
-                conn.setRequestProperty("Referer", referer);
+            if (referer != null && referer.startsWith("__POST_JSON__\n")) {
+                String jsonBody = referer.substring("__POST_JSON__\n".length());
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setRequestProperty("Origin", "https://www.youtube.com");
+                conn.setRequestProperty("User-Agent",
+                        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+                try (java.io.OutputStream os = conn.getOutputStream()) {
+                    os.write(jsonBody.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+            } else {
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+                if (referer != null && !referer.isEmpty()) {
+                    conn.setRequestProperty("Referer", referer);
+                }
             }
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) return null;

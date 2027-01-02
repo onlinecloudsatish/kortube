@@ -64,6 +64,36 @@ pub fn http_get_str(url: &str, referer: &str, timeout_secs: u32) -> String {
         .unwrap_or_default()
 }
 
+pub fn http_post_json_str(url: &str, json_body: &str, timeout_secs: u32) -> String {
+    if ANDROID_HTTP_CB.lock().unwrap().is_some() {
+        let sentinel = format!("__POST_JSON__\n{json_body}");
+        return http_get_str(url, &sentinel, timeout_secs);
+    }
+    let t_s = timeout_secs.max(2).to_string();
+    let mut cmd = std::process::Command::new("curl");
+    cmd.args([
+        "-sSLf",
+        "-m",
+        &t_s,
+        "-X",
+        "POST",
+        "-H",
+        "Content-Type: application/json",
+        "-H",
+        "Origin: https://www.youtube.com",
+        "-A",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "--data-raw",
+        json_body,
+        url,
+    ]);
+    cmd.output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
 fn is_safe_remote_media_url(u: &str) -> bool {
     let rest = if let Some(r) = u.strip_prefix("https://") {
         r
@@ -259,22 +289,79 @@ struct YtCard {
     is_short: bool,
 }
 
-fn parse_yt_cards(html: &str) -> Vec<YtCard> {
-    let mut cards = Vec::new();
-    let vr_pat = "\"videoRenderer\":{\"videoId\":\"";
-    let mut rest = html;
-    while let Some(pos) = rest.find(vr_pat) {
-        let after = &rest[pos + vr_pat.len()..];
+fn is_valid_yt_id(id: &str) -> bool {
+    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn extract_meta_contents(win: &str) -> (String, String, String) {
+    let mut ch = String::new();
+    let mut views = String::new();
+    let mut pub_t = String::new();
+    let Some(mr) = win.find("\"metadataRows\":[") else {
+        return (ch, views, pub_t);
+    };
+    let sub = &win[mr..win.len().min(mr + 2400)];
+    let mut rest = sub;
+    let pat = "\"content\":\"";
+    let mut idx = 0usize;
+    while let Some(p) = rest.find(pat) {
+        let after = &rest[p + pat.len()..];
+        let mut s = String::new();
+        let mut esc = false;
+        let mut end = 0usize;
+        for (i, c) in after.char_indices() {
+            if esc {
+                esc = false;
+                s.push(if c == 'n' { ' ' } else { c });
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                end = i + 1;
+                break;
+            } else {
+                s.push(c);
+            }
+        }
+        let s_tr = s.trim().to_string();
+        if !s_tr.is_empty() && s_tr != "·" && !s_tr.starts_with("http") {
+            match idx {
+                0 => ch = s_tr,
+                1 => views = s_tr,
+                2 => {
+                    pub_t = s_tr;
+                    break;
+                }
+                _ => break,
+            }
+            idx += 1;
+        }
+        if end == 0 || end >= after.len() {
+            break;
+        }
+        rest = &after[end..];
+    }
+    (ch, views, pub_t)
+}
+
+fn parse_yt_renderer_cards(raw: &str, out: &mut Vec<YtCard>, pat: &str, limit: usize) {
+    let mut rest = raw;
+    while out.len() < limit {
+        let Some(pos) = rest.find(pat) else { break };
+        let after = &rest[pos + pat.len()..];
         if after.len() >= 11 {
             let id = &after[..11];
-            if id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                && !cards.iter().any(|c: &YtCard| c.id == id)
-            {
+            if is_valid_yt_id(id) && !out.iter().any(|c| c.id == id) {
                 let win = &after[..after.len().min(4200)];
-                let title = extract_json_field_after(win, "\"title\":", "text");
+                let mut title = extract_json_field_after(win, "\"title\":", "text");
+                if title.is_empty() {
+                    title = extract_json_field_after(win, "\"title\":", "simpleText");
+                }
                 let mut channel = extract_json_field_after(win, "\"ownerText\":", "text");
                 if channel.is_empty() {
                     channel = extract_json_field_after(win, "\"longBylineText\":", "text");
+                }
+                if channel.is_empty() {
+                    channel = extract_json_field_after(win, "\"shortBylineText\":", "text");
                 }
                 let views = extract_json_field_after(win, "\"shortViewCountText\":", "simpleText");
                 let published = extract_json_field_after(win, "\"publishedTimeText\":", "simpleText");
@@ -284,7 +371,7 @@ fn parse_yt_cards(html: &str) -> Vec<YtCard> {
                     || low_t.contains("#shorts")
                     || low_t.contains("#short");
                 if !title.is_empty() {
-                    cards.push(YtCard {
+                    out.push(YtCard {
                         id: id.to_string(),
                         title,
                         channel: if channel.is_empty() { "Creator".into() } else { channel },
@@ -293,61 +380,282 @@ fn parse_yt_cards(html: &str) -> Vec<YtCard> {
                         dur: if dur.is_empty() { "LIVE".into() } else { dur },
                         is_short,
                     });
-                    if cards.len() >= 18 {
-                        break;
-                    }
                 }
             }
         }
         rest = after;
     }
-    cards
 }
 
-fn fetch_yt_feed(term: &str, shorts_only: bool, local_port: u16) -> Vec<YtCard> {
-    let api_url = ["https", "://www.youtube.com/results?search_query=", &pct_enc(term)].join("");
-    let html = http_get_str(&api_url, "", 8);
-    let mut raw_cards = if !html.is_empty() {
-        parse_yt_cards(&html)
-    } else {
-        Vec::new()
-    };
-    if shorts_only {
-        let s_cards: Vec<YtCard> = raw_cards.iter().filter(|c| c.is_short).cloned().collect();
-        if !s_cards.is_empty() {
-            raw_cards = s_cards;
-        }
-    }
-    raw_cards.truncate(14);
-    let ref_url = format!("http://localhost:{local_port}/");
-    let handles: Vec<_> = raw_cards
-        .iter()
-        .cloned()
-        .map(|card| {
-            let r_u = ref_url.clone();
-            std::thread::spawn(move || {
-                let eurl = ["https", "://www.youtube.com/embed/", &card.id].join("");
-                let eh = http_get_str(&eurl, &r_u, 6);
-                let ok = !eh.is_empty()
-                    && !eh.contains("UNPLAYABLE")
-                    && (eh.contains("playableInEmbed\\\":true")
-                        || eh.contains("playableInEmbed\":true"));
-                (card, ok)
-            })
-        })
-        .collect();
-    let mut verified = Vec::new();
-    for h in handles {
-        if let Ok((c, ok)) = h.join() {
-            if ok {
-                verified.push(c);
+fn parse_yt_lockup_cards(raw: &str, out: &mut Vec<YtCard>, limit: usize) {
+    let pat = "\"lockupViewModel\":{";
+    let mut rest = raw;
+    while out.len() < limit {
+        let Some(pos) = rest.find(pat) else { break };
+        let after = &rest[pos + pat.len()..];
+        let head = &after[..after.len().min(140)];
+        if !head.contains("collectionThumbnailViewModel") {
+            let win = &after[..after.len().min(6500)];
+            let id = {
+                let mut found = String::new();
+                for id_pat in [
+                    "\"animationActivationTargetId\":\"",
+                    "\"watchEndpoint\":{\"videoId\":\"",
+                    "/vi/",
+                ] {
+                    if let Some(ip) = win.find(id_pat) {
+                        let s = &win[ip + id_pat.len()..];
+                        if s.len() >= 11 && is_valid_yt_id(&s[..11]) {
+                            found = s[..11].to_string();
+                            break;
+                        }
+                    }
+                }
+                found
+            };
+            if !id.is_empty() && !out.iter().any(|c| c.id == id) {
+                let title = extract_json_field_after(win, "\"lockupMetadataViewModel\":", "content");
+                let dur = extract_json_field_after(win, "\"thumbnailBottomOverlayViewModel\":", "text");
+                let (ch, views, pub_t) = extract_meta_contents(win);
+                let low_t = title.to_ascii_lowercase();
+                let is_short = dur.eq_ignore_ascii_case("SHORTS")
+                    || (!dur.is_empty() && dur.starts_with("0:"))
+                    || low_t.contains("#shorts")
+                    || low_t.contains("#short");
+                if !title.is_empty() {
+                    out.push(YtCard {
+                        id,
+                        title,
+                        channel: if ch.is_empty() { "Creator".into() } else { ch },
+                        views: if views.is_empty() { "Recommended".into() } else { views },
+                        published: if pub_t.is_empty() { "Recent".into() } else { pub_t },
+                        dur: if dur.is_empty() { "HD".into() } else { dur },
+                        is_short,
+                    });
+                }
             }
         }
+        rest = after;
     }
-    if verified.is_empty() {
-        verified = raw_cards.into_iter().take(10).collect();
+}
+
+fn parse_yt_shorts_lockup_cards(raw: &str, out: &mut Vec<YtCard>, limit: usize) {
+    let pat = "\"shortsLockupViewModel\":{";
+    let mut rest = raw;
+    while out.len() < limit {
+        let Some(pos) = rest.find(pat) else { break };
+        let after = &rest[pos + pat.len()..];
+        let win = &after[..after.len().min(3200)];
+        let id = if let Some(sp) = win.find("\"shorts-shelf-item-") {
+            let s = &win[sp + 19..];
+            if s.len() >= 11 && is_valid_yt_id(&s[..11]) {
+                s[..11].to_string()
+            } else {
+                String::new()
+            }
+        } else if let Some(rp) = win.find("\"reelWatchEndpoint\":{\"videoId\":\"") {
+            let s = &win[rp + 32..];
+            if s.len() >= 11 && is_valid_yt_id(&s[..11]) {
+                s[..11].to_string()
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        if !id.is_empty() && !out.iter().any(|c| c.id == id) {
+            let acc = extract_json_field_after(win, "\"entityId\":", "accessibilityText");
+            let clean = acc.split(" - play Short").next().unwrap_or(&acc).trim();
+            let mut title = clean.to_string();
+            let mut views = "Shorts".to_string();
+            let parts: Vec<&str> = clean.rsplitn(3, ", ").collect();
+            if parts.len() == 3 {
+                title = parts[2].trim().to_string();
+                views = parts[1].trim().to_string();
+            }
+            if !title.is_empty() {
+                out.push(YtCard {
+                    id,
+                    title,
+                    channel: "YouTube Shorts".into(),
+                    views,
+                    published: "Shorts".into(),
+                    dur: "0:59".into(),
+                    is_short: true,
+                });
+            }
+        }
+        rest = after;
     }
-    verified
+}
+
+fn extract_continuation_token(raw: &str) -> String {
+    let mut last = String::new();
+    for marker in ["\"continuationItemRenderer\":{", "\"continuationItemViewModel\":{"] {
+        let mut rest = raw;
+        while let Some(pos) = rest.find(marker) {
+            let after = &rest[pos + marker.len()..];
+            let win = &after[..after.len().min(4096)];
+            if let Some(cp) = win.find("\"continuationCommand\":") {
+                let sub = &win[cp..];
+                if let Some(tp) = sub.find("\"token\":\"") {
+                    let val_start = &sub[tp + 9..];
+                    let mut esc = false;
+                    let mut end_idx = 0usize;
+                    for (idx, ch) in val_start.char_indices() {
+                        if esc {
+                            esc = false;
+                        } else if ch == '\\' {
+                            esc = true;
+                        } else if ch == '"' {
+                            end_idx = idx;
+                            break;
+                        }
+                    }
+                    if end_idx > 0 {
+                        let tok = json_unescape(&val_start[..end_idx]);
+                        if !tok.is_empty() {
+                            last = tok;
+                        }
+                    }
+                }
+            }
+            rest = after;
+        }
+        if !last.is_empty() {
+            break;
+        }
+    }
+    last
+}
+
+fn parse_yt_innertube_cards_and_token(raw: &str) -> (Vec<YtCard>, String) {
+    let mut cards = Vec::new();
+    parse_yt_renderer_cards(raw, &mut cards, "\"videoRenderer\":{\"videoId\":\"", 60);
+    parse_yt_renderer_cards(raw, &mut cards, "\"compactVideoRenderer\":{\"videoId\":\"", 60);
+    parse_yt_lockup_cards(raw, &mut cards, 60);
+    parse_yt_shorts_lockup_cards(raw, &mut cards, 75);
+    let next_token = extract_continuation_token(raw);
+    (cards, next_token)
+}
+
+fn select_fresh_seed(term: &str, refresh: u64, lang: &str, _genre: &str) -> String {
+    const FRESH_POOL: &[&str] = &[
+        "trending viral videos documentaries tech music 2026",
+        "classic 90s 2000s evergreen hit music videos",
+        "telugu blockbuster video songs comedy 4k",
+        "stand up comedy full sets live shows",
+        "science space documentary full movie 4k",
+        "hindi evergreen classic songs 90s 2000s",
+        "acoustic live concert music sessions 4k",
+        "indie gaming walkthroughs retro classics",
+        "world travel nature 4k hdr documentary",
+        "telugu evergreen old classic songs jukebox",
+        "top coding tutorials systems rust engineering",
+        "best late night comedy sketches classics",
+    ];
+    let tr = term.trim();
+    if tr == "__fresh_home__" || (refresh > 0 && tr == "trending tech documentary music 2026") {
+        let idx = (refresh as usize) % FRESH_POOL.len();
+        return FRESH_POOL[idx].to_string();
+    }
+    if refresh > 0 && !lang.is_empty() {
+        let lang_pool = [
+            format!("{lang} trending latest 2026"),
+            format!("{lang} evergreen classic hits songs"),
+            format!("{lang} comedy scenes funny shows"),
+            format!("{lang} audio jukebox full songs"),
+            format!("{lang} blockbuster trailers cinema"),
+        ];
+        return lang_pool[(refresh as usize) % lang_pool.len()].clone();
+    }
+    if refresh > 0 && !tr.is_empty() {
+        let tags = ["", "classic hits", "full collection", "2026", "best of"];
+        let tag = tags[(refresh as usize) % tags.len()];
+        if !tag.is_empty() {
+            return format!("{tr} {tag}");
+        }
+    }
+    if tr.is_empty() {
+        FRESH_POOL[0].to_string()
+    } else {
+        tr.to_string()
+    }
+}
+
+fn fetch_yt_feed_page(
+    term: &str,
+    continuation: &str,
+    shorts_only: bool,
+) -> (Vec<YtCard>, String) {
+    let body = if !continuation.trim().is_empty() {
+        format!(
+            "{{\"context\":{{\"client\":{{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}}}},\"continuation\":\"{}\"}}",
+            json_esc(continuation.trim())
+        )
+    } else {
+        format!(
+            "{{\"context\":{{\"client\":{{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}}}},\"query\":\"{}\"}}",
+            json_esc(term)
+        )
+    };
+    let mut raw = http_post_json_str(
+        "https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
+        &body,
+        10,
+    );
+    if raw.is_empty() && continuation.trim().is_empty() {
+        let api_url = ["https", "://www.youtube.com/results?search_query=", &pct_enc(term)].join("");
+        raw = http_get_str(&api_url, "", 8);
+    }
+    let (mut cards, next_token) = if !raw.is_empty() {
+        parse_yt_innertube_cards_and_token(&raw)
+    } else {
+        (Vec::new(), String::new())
+    };
+    if shorts_only {
+        let mut s_cards: Vec<YtCard> = cards.iter().filter(|c| c.is_short).cloned().collect();
+        if s_cards.is_empty() {
+            s_cards = cards;
+        }
+        cards = s_cards;
+    } else {
+        let normal: Vec<YtCard> = cards.iter().filter(|c| !c.is_short).cloned().collect();
+        if normal.len() >= 8 {
+            cards = normal;
+        }
+    }
+    (cards, next_token)
+}
+
+fn fetch_yt_next_page(video_id: &str, continuation: &str) -> (Vec<YtCard>, String) {
+    let body = if !continuation.trim().is_empty() {
+        format!(
+            "{{\"context\":{{\"client\":{{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}}}},\"continuation\":\"{}\"}}",
+            json_esc(continuation.trim())
+        )
+    } else {
+        format!(
+            "{{\"context\":{{\"client\":{{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}}}},\"videoId\":\"{}\"}}",
+            json_esc(video_id.trim())
+        )
+    };
+    let raw = http_post_json_str(
+        "https://www.youtube.com/youtubei/v1/next?prettyPrint=false",
+        &body,
+        10,
+    );
+    if raw.is_empty() {
+        return (Vec::new(), String::new());
+    }
+    let (mut cards, next_tok) = parse_yt_innertube_cards_and_token(&raw);
+    cards.retain(|c| c.id != video_id);
+    (cards, next_tok)
+}
+
+#[allow(dead_code)]
+fn fetch_yt_feed(term: &str, shorts_only: bool, _local_port: u16) -> Vec<YtCard> {
+    fetch_yt_feed_page(term, "", shorts_only).0
 }
 
 fn clean_song_query(title: &str, artist: &str) -> String {
@@ -826,38 +1134,48 @@ pub fn serve_http_ui_with_shutdown(
                             write_resp(&mut stream, "200 OK", "application/json", &out);
                             return;
                         }
-                        let rec_q = if eff_lang.is_empty() && eff_genre.is_empty() && !seed_query.trim().is_empty() {
+                        let cont = qm.get("continuation").map(|s| s.trim()).unwrap_or("");
+                        let refresh_num: u64 = qm.get("refresh").and_then(|s| s.parse().ok()).unwrap_or(0);
+                        let base_q = if eff_lang.is_empty() && eff_genre.is_empty() && !seed_query.trim().is_empty() {
                             seed_query.trim().to_string()
                         } else if eff_lang.is_empty() && eff_genre.is_empty() && !seed_title.trim().is_empty() {
                             seed_title.split_whitespace().take(4).collect::<Vec<_>>().join(" ")
                         } else {
                             build_recommendation_query(&eff_lang, &eff_genre, mode)
                         };
-                        let mut cards = fetch_yt_feed(&rec_q, false, local_port);
-                        cards.sort_by_key(|c| {
-                            let (cl, cg) = extract_taste_signals(&c.title, &c.channel, "");
-                            let mut sc = 0i32;
-                            if !eff_lang.is_empty() && cl == eff_lang {
-                                sc += 4;
-                            } else if !top_lang.is_empty() && cl == top_lang {
-                                sc += 2;
-                            }
-                            if !eff_genre.is_empty() && cg == eff_genre {
-                                sc += 3;
-                            } else if !top_genre.is_empty() && cg == top_genre {
-                                sc += 1;
-                            }
-                            std::cmp::Reverse(sc)
-                        });
+                        let rec_q = if cont.is_empty() && refresh_num > 0 {
+                            select_fresh_seed(&base_q, refresh_num, &eff_lang, &eff_genre)
+                        } else {
+                            base_q
+                        };
+                        let (mut cards, next_token) = fetch_yt_feed_page(&rec_q, cont, false);
+                        if cont.is_empty() {
+                            cards.sort_by_key(|c| {
+                                let (cl, cg) = extract_taste_signals(&c.title, &c.channel, "");
+                                let mut sc = 0i32;
+                                if !eff_lang.is_empty() && cl == eff_lang {
+                                    sc += 4;
+                                } else if !top_lang.is_empty() && cl == top_lang {
+                                    sc += 2;
+                                }
+                                if !eff_genre.is_empty() && cg == eff_genre {
+                                    sc += 3;
+                                } else if !top_genre.is_empty() && cg == top_genre {
+                                    sc += 1;
+                                }
+                                std::cmp::Reverse(sc)
+                            });
+                        }
                         let chips: Vec<String> = taste_suggestion_chips(&eff_lang, &eff_genre)
                             .into_iter()
                             .map(|c| format!("\"{}\"", json_esc(&c)))
                             .collect();
                         let out = format!(
-                            "{{\"personalized\":true,\"lang\":\"{}\",\"genre\":\"{}\",\"query\":\"{}\",\"chips\":[{}],\"items\":[{}]}}",
+                            "{{\"personalized\":true,\"lang\":\"{}\",\"genre\":\"{}\",\"query\":\"{}\",\"next_token\":\"{}\",\"chips\":[{}],\"items\":[{}]}}",
                             json_esc(&eff_lang),
                             json_esc(&eff_genre),
                             json_esc(&rec_q),
+                            json_esc(&next_token),
                             chips.join(","),
                             cards_to_json(&cards)
                         );
@@ -1190,18 +1508,45 @@ pub fn serve_http_ui_with_shutdown(
                         write_resp(&mut stream, "200 OK", "text/plain", "OK");
                     } else if method == "GET" && path_only == "/api/yt/feed" {
                         let qm = parse_form_kv(query_str);
-                        let term = qm.get("q").map(|s| s.as_str()).unwrap_or("trending tech documentary 2026");
+                        let term = qm.get("q").map(|s| s.as_str()).unwrap_or("__fresh_home__");
+                        let cont = qm.get("continuation").map(|s| s.trim()).unwrap_or("");
                         let shorts_only = qm.get("shorts").map(|s| s.as_str()) == Some("1");
+                        let refresh_num: u64 = qm.get("refresh").and_then(|s| s.parse().ok()).unwrap_or(0);
                         let track = qm.get("track").map(|s| s.as_str()) == Some("1");
-                        if track && !term.trim().is_empty() {
-                            lib.lock().unwrap().record_taste("", "", term, 2);
+                        let eff_term = if cont.is_empty() {
+                            select_fresh_seed(term, refresh_num, "", "")
+                        } else {
+                            term.to_string()
+                        };
+                        if track && cont.is_empty() && !eff_term.trim().is_empty() {
+                            lib.lock().unwrap().record_taste("", "", &eff_term, 2);
                         }
-                        let verified = fetch_yt_feed(term, shorts_only, local_port);
+                        let (verified, next_token) = fetch_yt_feed_page(&eff_term, cont, shorts_only);
                         write_resp(
                             &mut stream,
                             "200 OK",
                             "application/json",
-                            &format!("{{\"items\":[{}]}}", cards_to_json(&verified)),
+                            &format!(
+                                "{{\"query\":\"{}\",\"next_token\":\"{}\",\"items\":[{}]}}",
+                                json_esc(&eff_term),
+                                json_esc(&next_token),
+                                cards_to_json(&verified)
+                            ),
+                        );
+                    } else if method == "GET" && path_only == "/api/yt/next" {
+                        let qm = parse_form_kv(query_str);
+                        let vid = qm.get("v").map(|s| s.trim()).unwrap_or("");
+                        let cont = qm.get("continuation").map(|s| s.trim()).unwrap_or("");
+                        let (items, next_token) = fetch_yt_next_page(vid, cont);
+                        write_resp(
+                            &mut stream,
+                            "200 OK",
+                            "application/json",
+                            &format!(
+                                "{{\"next_token\":\"{}\",\"items\":[{}]}}",
+                                json_esc(&next_token),
+                                cards_to_json(&items)
+                            ),
                         );
                     } else if method == "GET" && path_only == "/api/archive/videos" {
                         let qm = parse_form_kv(query_str);
@@ -1273,20 +1618,23 @@ pub fn serve_http_ui_with_shutdown(
                         let out = fetch_synced_lyrics_json(title, artist);
                         write_resp(&mut stream, "200 OK", "application/json", &out);
                     } else if method == "GET" && path_only == "/api/music/home" {
+                        let qm = parse_form_kv(query_str);
+                        let refresh_num: u64 = qm.get("refresh").and_then(|s| s.parse().ok()).unwrap_or(0);
                         let (top_lang, _) = lib.lock().unwrap().top_taste();
                         let reg_lang = if top_lang.is_empty() { "telugu" } else { top_lang.as_str() };
-                        let quick_q = format!("{reg_lang} hit video songs 2026");
-                        let audio_q = format!("{reg_lang} audio songs jukebox lofi");
+                        let quick_q = select_fresh_seed(&format!("{reg_lang} hit video songs 2026"), refresh_num, reg_lang, "video songs");
+                        let audio_q = format!("{reg_lang} audio songs jukebox lofi classics");
                         let live_q = "official music album live session 4k 2026";
-                        let h1 = std::thread::spawn(move || fetch_yt_feed(&quick_q, false, local_port));
-                        let h2 = std::thread::spawn(move || fetch_yt_feed(&audio_q, false, local_port));
-                        let h3 = std::thread::spawn(move || fetch_yt_feed(live_q, false, local_port));
-                        let quick = h1.join().unwrap_or_default();
-                        let audio = h2.join().unwrap_or_default();
-                        let live = h3.join().unwrap_or_default();
+                        let h1 = std::thread::spawn(move || fetch_yt_feed_page(&quick_q, "", false));
+                        let h2 = std::thread::spawn(move || fetch_yt_feed_page(&audio_q, "", false));
+                        let h3 = std::thread::spawn(move || fetch_yt_feed_page(live_q, "", false));
+                        let (quick, next_tok) = h1.join().unwrap_or_default();
+                        let (audio, _) = h2.join().unwrap_or_default();
+                        let (live, _) = h3.join().unwrap_or_default();
                         let out = format!(
-                            "{{\"lang\":\"{}\",\"quick_picks\":[{}],\"audio_tracks\":[{}],\"albums_live\":[{}]}}",
+                            "{{\"lang\":\"{}\",\"next_token\":\"{}\",\"quick_picks\":[{}],\"audio_tracks\":[{}],\"albums_live\":[{}]}}",
                             json_esc(reg_lang),
+                            json_esc(&next_tok),
                             cards_to_json(&quick),
                             cards_to_json(&audio),
                             cards_to_json(&live)

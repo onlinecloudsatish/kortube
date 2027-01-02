@@ -1504,9 +1504,15 @@ body.tv-mode .chip:focus,body.tv-mode .nav-btn:focus{
         <div class="shelf">
           <div class="shelf-head">
             <span class="shelf-title" id="home-feed-hdr">Recommended Videos</span>
-            <span class="mut-xs" id="home-feed-cnt"></span>
+            <div class="row" style="gap:8px">
+              <button type="button" class="pill-btn sm" id="btn-home-refresh">Refresh Feed</button>
+              <span class="mut-xs" id="home-feed-cnt"></span>
+            </div>
           </div>
           <div id="grid-home" class="yt-grid"></div>
+          <div id="home-load-sentinel" class="row" style="justify-content:center;padding:10px 0;display:none">
+            <button type="button" class="pill-btn sm" id="btn-load-more-home">Load More Videos</button>
+          </div>
         </div>
 
         <div class="shelf" id="shelf-shorts">
@@ -1660,6 +1666,7 @@ body.tv-mode .chip:focus,body.tv-mode .nav-btn:focus{
               </label>
             </div>
             <div id="watch-upnext" class="col" style="gap:8px"></div>
+            <button type="button" class="pill-btn sm" id="btn-load-more-upnext" style="display:none;justify-content:center">Load More Up Next</button>
           </div>
         </div>
       </div>
@@ -1723,6 +1730,13 @@ body.tv-mode .chip:focus,body.tv-mode .nav-btn:focus{
         <div class="col" style="gap:12px">
           <div class="shelf-head"><span class="shelf-title">Albums &amp; Live Sessions</span></div>
           <div id="grid-music-albums" class="yt-grid"></div>
+        </div>
+        <div class="col" id="music-more-wrap" style="display:none;gap:12px">
+          <div class="shelf-head"><span class="shelf-title">More Tracks &amp; Sessions</span></div>
+          <div id="grid-music-more" class="yt-grid"></div>
+        </div>
+        <div id="music-scroll-sentinel" class="row" style="justify-content:center;padding:10px 0;display:none">
+          <button type="button" class="pill-btn sm" id="btn-load-more-music">Load More Music</button>
         </div>
       </div>
 
@@ -2072,6 +2086,10 @@ var curShortIdx=0,libTab='history',activePlaylistName='Watch Later';
 var stateRestored=false,uiSyncTimer=null,toastTimer=null,progTimer=null,suggestTimer=null;
 var ytApiLoading=false,ytApiQueue=[],ytReadySeen=false,ytWatchdog=null,ytGen=0,altIds=[],altIdx=0;
 var feedCache={};
+var homeNextToken='',homeFeedQuery='__fresh_home__',homeFeedMode='feed',homeRefreshTick=0,homeLoadingMore=false,homeSeenIds={};
+var musicNextToken='',musicLoadingMore=false,musicSeenIds={},musicRefreshTick=0;
+var shortsNextToken='',shortsLoadingMore=false;
+var upNextToken='',upNextLoadingMore=false;
 var searchFilter='all',searchSort='rel',isSearchMode=false,activeHomeCat='all';
 var recentSearches=['rust systems programming','blender open movie','lofi hip hop live'];
 var liveSuggestions=[];
@@ -2308,11 +2326,17 @@ window.addEventListener('popstate',function(ev){
 });
 
 function goHomeFeed(){
+  var wasHome=(curView==='home');
   var wasFiltered=isSearchMode||activeHomeCat!=='all';
   isSearchMode=false;activeHomeCat='all';
   Array.prototype.forEach.call(document.querySelectorAll('#cat-strip .chip'),function(x){x.classList.toggle('active',x.textContent==='All');});
   setView('home');
-  if(wasFiltered)loadPersonalizedHome();
+  if(wasFiltered){
+    loadPersonalizedHome();
+  }else if(wasHome){
+    homeRefreshTick++;
+    loadPersonalizedHome({refresh:true});
+  }
 }
 ['home','shorts','music','subs','lib'].forEach(function(k){
   if(q('nv-'+k))q('nv-'+k).addEventListener('click',function(){
@@ -2552,6 +2576,38 @@ function renderGrid(gridId,videos,emptyMsg){
   vis.forEach(function(v){g.appendChild(buildVideoCard(v,vis));});
 }
 
+function appendHomeCards(newItems){
+  var g=q('grid-home');
+  if(!g||!Array.isArray(newItems)||!newItems.length)return 0;
+  var added=[];
+  newItems.forEach(function(v){
+    if(!v||!v.id)return;
+    var sid=String(v.id);
+    if(homeSeenIds[sid]||hiddenIds[sid])return;
+    homeSeenIds[sid]=true;
+    rawHomeVideos.push(v);
+    var match=true;
+    if(searchFilter==='short')match=Boolean(v.isShort);
+    else if(searchFilter==='long')match=!v.isShort;
+    else if(searchFilter==='archive')match=false;
+    if(match){
+      homeVideos.push(v);
+      added.push(v);
+    }
+  });
+  if(added.length){
+    var emptyPlaceholder=g.querySelector(':scope > .mut-xs');
+    if(emptyPlaceholder&&homeVideos.length>added.length){
+      emptyPlaceholder.remove();
+    }else if(emptyPlaceholder){
+      g.replaceChildren();
+    }
+    added.forEach(function(v){g.appendChild(buildVideoCard(v,homeVideos));});
+    q('home-feed-cnt').textContent=homeVideos.length+' videos';
+  }
+  return added.length;
+}
+
 function applyFeedFilters(){
   var list=rawHomeVideos.slice();
   if(searchFilter==='short')list=list.filter(function(v){return v.isShort;});
@@ -2559,8 +2615,12 @@ function applyFeedFilters(){
   else if(searchFilter==='archive')list=archiveVideos.slice();
   if(searchSort==='title')list.sort(function(a,b){return (a.title||'').localeCompare(b.title||'');});
   homeVideos=list;
+  homeSeenIds={};
+  rawHomeVideos.forEach(function(v){if(v&&v.id)homeSeenIds[String(v.id)]=true;});
   q('home-feed-cnt').textContent=homeVideos.length+' videos';
   renderGrid('grid-home',homeVideos,'No matching videos found.');
+  var sent=q('home-load-sentinel');
+  if(sent)sent.style.display=(homeVideos.length&&searchFilter!=='archive')?'flex':'none';
 }
 
 Array.prototype.forEach.call(document.querySelectorAll('[data-sfilt]'),function(b){
@@ -2825,8 +2885,27 @@ q('btn-stats').addEventListener('click',function(){
   if(statsOn)updateStatsForNerds();
 });
 
+function syncUpNextLoadBtn(){
+  var btn=q('btn-load-more-upnext');
+  if(!btn)return;
+  btn.style.display=(upNextToken&&curWatch)?'inline-flex':'none';
+  btn.disabled=upNextLoadingMore;
+  btn.textContent=upNextLoadingMore?'Loading more...':'Load More Up Next';
+}
+function mergeUpNextItems(recs,basePool,curId){
+  var seen={};seen[String(curId)]=true;
+  var merged=[];
+  recs.concat(basePool||[]).forEach(function(item){
+    if(!item||!item.id)return;
+    var k=String(item.id);
+    if(!seen[k]){seen[k]=true;merged.push(item);}
+  });
+  return merged;
+}
 function refreshUpNextRecommendations(v,basePool){
   if(!v)return;
+  upNextToken='';
+  syncUpNextLoadBtn();
   var qHint=isSearchMode?q('q-in').value.trim():'';
   var url='/api/recommendations?mode=upnext&seed_title='+encodeURIComponent(v.title||'')
     +'&seed_channel='+encodeURIComponent(v.channel||'')
@@ -2834,18 +2913,43 @@ function refreshUpNextRecommendations(v,basePool){
   apiFetch(url).then(function(r){return r.json();}).then(function(d){
     if(!curWatch||String(curWatch.id)!==String(v.id))return;
     var recs=(d&&Array.isArray(d.items)?d.items:[]).filter(function(x){return String(x.id)!==String(v.id);});
+    if(d&&d.next_token&&!upNextToken)upNextToken=d.next_token;
     if(recs.length){
-      var seen={};seen[String(v.id)]=true;
-      var merged=[];
-      recs.concat(basePool||[]).forEach(function(item){
-        var k=String(item.id);
-        if(!seen[k]){seen[k]=true;merged.push(item);}
-      });
-      upNextQueue=merged.slice(0,16);
+      upNextQueue=mergeUpNextItems(recs,upNextQueue.length?upNextQueue:basePool,v.id).slice(0,36);
       renderUpNext();
+      syncUpNextLoadBtn();
     }
   }).catch(function(){});
+  if(v.kind==='yt'){
+    apiFetch('/api/yt/next?v='+encodeURIComponent(v.id)).then(function(r){return r.json();}).then(function(d){
+      if(!curWatch||String(curWatch.id)!==String(v.id))return;
+      var recs=(d&&Array.isArray(d.items)?d.items:[]).filter(function(x){return String(x.id)!==String(v.id);});
+      if(d&&d.next_token)upNextToken=d.next_token;
+      if(recs.length){
+        upNextQueue=mergeUpNextItems(recs,upNextQueue,v.id).slice(0,40);
+        renderUpNext();
+        syncUpNextLoadBtn();
+      }
+    }).catch(function(){});
+  }
 }
+if(q('btn-load-more-upnext'))q('btn-load-more-upnext').addEventListener('click',function(){
+  if(!curWatch||upNextLoadingMore||!upNextToken)return;
+  upNextLoadingMore=true;syncUpNextLoadBtn();
+  apiFetch('/api/yt/feed?continuation='+encodeURIComponent(upNextToken))
+    .then(function(r){return r.json();})
+    .then(function(d){
+      upNextLoadingMore=false;
+      if(!curWatch)return;
+      upNextToken=(d&&d.next_token)||'';
+      var more=(d&&Array.isArray(d.items))?d.items:[];
+      if(more.length){
+        upNextQueue=mergeUpNextItems(upNextQueue,more,curWatch.id);
+        renderUpNext();
+      }
+      syncUpNextLoadBtn();
+    }).catch(function(){upNextLoadingMore=false;syncUpNextLoadBtn();});
+});
 
 function openWatch(v,listCtx,opts){
   if(!v)return;
@@ -3362,43 +3466,104 @@ function renderMusicSection(gridId,items){
   });
 }
 
+function renderMusicCardInto(gridEl,v,pool){
+  var card=el('div','v-card');card.tabIndex=0;
+  var th=el('div','v-thumb');
+  if(v.thumb){var im=document.createElement('img');im.src=v.thumb;im.alt=v.title||'';im.loading='lazy';th.appendChild(im);}
+  th.appendChild(el('span','dur-badge',v.dur||'Audio'));
+  card.appendChild(th);
+  var inf=el('div','v-info');
+  inf.appendChild(el('div','v-title',v.title||'Music Track'));
+  inf.appendChild(el('div','v-sub',(v.channel||'Artist')+' · '+(v.views||'Music')));
+  card.appendChild(inf);
+  card.addEventListener('click',function(){openWatch(v,pool,{vinyl:true});});
+  card.addEventListener('keydown',function(ev){if(ev.key==='Enter'){ev.preventDefault();openWatch(v,pool,{vinyl:true});}});
+  gridEl.appendChild(card);
+}
+function syncMusicSentinel(){
+  var s=q('music-scroll-sentinel');
+  if(s)s.style.display=musicLoaded?'flex':'none';
+  if(q('btn-load-more-music')){
+    q('btn-load-more-music').disabled=musicLoadingMore;
+    q('btn-load-more-music').textContent=musicLoadingMore?'Loading more music...':'Load More Music';
+  }
+}
 function loadMusicHub(force,customQ){
   if(customQ!==undefined)musicFilterQuery=customQ;
+  if(force)musicRefreshTick++;
+  musicSeenIds={};
+  musicNextToken='';
+  if(q('music-more-wrap'))q('music-more-wrap').style.display='none';
+  if(q('grid-music-more'))q('grid-music-more').replaceChildren();
   if(musicFilterQuery){
     renderSkeletonGrid('grid-music-qp',4);
-    fetch('/api/yt/feed?track=1&q='+encodeURIComponent(musicFilterQuery))
+    fetch('/api/yt/feed?track=1&refresh='+musicRefreshTick+'&q='+encodeURIComponent(musicFilterQuery))
       .then(function(r){return r.json();})
       .then(function(d){
         musicLoaded=true;
         var items=(d&&d.items)||[];
-        if(q('music-qp-meta'))q('music-qp-meta').textContent=musicFilterQuery;
-        renderMusicSection('grid-music-qp',items.slice(0,8));
-        renderMusicSection('grid-music-tracks',items.slice(4,12));
-        renderMusicSection('grid-music-albums',items.slice(0,6));
-      }).catch(function(){});
+        musicNextToken=(d&&d.next_token)||'';
+        items.forEach(function(it){if(it&&it.id)musicSeenIds[String(it.id)]=true;});
+        if(q('music-qp-meta'))q('music-qp-meta').textContent=musicFilterQuery+' · '+items.length+'+ tracks';
+        var third=Math.max(4,Math.ceil(items.length/3));
+        renderMusicSection('grid-music-qp',items.slice(0,third));
+        renderMusicSection('grid-music-tracks',items.slice(third,third*2));
+        renderMusicSection('grid-music-albums',items.slice(third*2));
+        syncMusicSentinel();
+      }).catch(function(){syncMusicSentinel();});
     return;
   }
   if(musicLoaded&&!force)return;
   renderSkeletonGrid('grid-music-qp',4);
   renderSkeletonGrid('grid-music-tracks',4);
   renderSkeletonGrid('grid-music-albums',4);
-  apiFetch('/api/music/home').then(function(r){return r.json();}).then(function(d){
+  apiFetch('/api/music/home?refresh='+musicRefreshTick).then(function(r){return r.json();}).then(function(d){
     musicLoaded=true;
     var qp=(d&&d.quick_picks)||[];
     var at=(d&&d.audio_tracks)||[];
     var al=(d&&d.albums_live)||[];
+    musicNextToken=(d&&d.next_token)||'';
+    qp.concat(at,al).forEach(function(it){if(it&&it.id)musicSeenIds[String(it.id)]=true;});
     if(q('music-qp-meta'))q('music-qp-meta').textContent=(d&&d.lang)?('Taste: '+d.lang.toUpperCase()):'Curated Mix';
     renderMusicSection('grid-music-qp',qp);
     renderMusicSection('grid-music-tracks',at);
     renderMusicSection('grid-music-albums',al);
-  }).catch(function(){musicLoaded=false;});
+    syncMusicSentinel();
+  }).catch(function(){musicLoaded=false;syncMusicSentinel();});
 }
+function loadMoreMusicFeed(){
+  if(musicLoadingMore||curView!=='music')return;
+  musicLoadingMore=true;syncMusicSentinel();
+  var u=musicNextToken
+    ? ('/api/yt/feed?continuation='+encodeURIComponent(musicNextToken))
+    : ('/api/yt/feed?refresh='+(++musicRefreshTick)+'&q='+encodeURIComponent(musicFilterQuery||'telugu hindi classic evergreen music songs jukebox'));
+  apiFetch(u).then(function(r){return r.json();}).then(function(d){
+    musicLoadingMore=false;
+    musicNextToken=(d&&d.next_token)||'';
+    var items=(d&&d.items)||[];
+    var added=[];
+    items.forEach(function(it){
+      if(!it||!it.id)return;
+      var sid=String(it.id);
+      if(musicSeenIds[sid])return;
+      musicSeenIds[sid]=true;
+      added.push(it);
+    });
+    if(added.length&&q('grid-music-more')){
+      if(q('music-more-wrap'))q('music-more-wrap').style.display='flex';
+      var gm=q('grid-music-more');
+      added.forEach(function(v){renderMusicCardInto(gm,v,added);});
+    }
+    syncMusicSentinel();
+  }).catch(function(){musicLoadingMore=false;syncMusicSentinel();});
+}
+if(q('btn-load-more-music'))q('btn-load-more-music').addEventListener('click',loadMoreMusicFeed);
 
 if(q('btn-music-refresh'))q('btn-music-refresh').addEventListener('click',function(){
   musicLoaded=false;loadMusicHub(true,musicFilterQuery);
 });
 if(q('btn-music-play-mix'))q('btn-music-play-mix').addEventListener('click',function(){
-  fetch('/api/yt/feed?q='+encodeURIComponent(musicFilterQuery||'telugu hit songs video audio 2026'))
+  fetch('/api/yt/feed?refresh='+(++musicRefreshTick)+'&q='+encodeURIComponent(musicFilterQuery||'telugu hit songs video audio 2026'))
     .then(function(r){return r.json();})
     .then(function(d){
       var items=(d&&d.items)||[];
@@ -3502,6 +3667,20 @@ function loadShortAt(i){
   fr.setAttribute('allow','autoplay; encrypted-media; picture-in-picture');
   st.appendChild(fr);
   syncShortButtons();
+  if(curShortIdx>=shortsVideos.length-3&&!shortsLoadingMore&&shortsNextToken){
+    shortsLoadingMore=true;
+    apiFetch('/api/yt/feed?shorts=1&continuation='+encodeURIComponent(shortsNextToken))
+      .then(function(r){return r.json();})
+      .then(function(d){
+        shortsLoadingMore=false;
+        shortsNextToken=(d&&d.next_token)||'';
+        var more=(d&&d.items)||[];
+        more.forEach(function(it){
+          if(it&&it.id&&!shortsVideos.some(function(x){return String(x.id)===String(it.id);}))shortsVideos.push(it);
+        });
+        syncShortButtons();
+      }).catch(function(){shortsLoadingMore=false;});
+  }
 }
 q('btn-sh-prev').addEventListener('click',function(){loadShortAt(curShortIdx-1);});
 q('btn-sh-next').addEventListener('click',function(){loadShortAt(curShortIdx+1);});
@@ -3817,75 +3996,157 @@ function refreshAuthMe(loadHomeAfter,preserveHome){
   });
 }
 
-function loadPersonalizedHome(){
+function syncHomeLoadSentinel(){
+  var sent=q('home-load-sentinel');
+  var btn=q('btn-load-more-home');
+  var hasGate=authState.signed_in&&!(authState.taste&&authState.taste.has_history);
+  if(sent)sent.style.display=(homeVideos.length&&searchFilter!=='archive'&&!hasGate)?'flex':'none';
+  if(btn){
+    btn.disabled=homeLoadingMore;
+    btn.textContent=homeLoadingMore?'Loading more videos...':'Load More Videos';
+  }
+}
+
+function loadPersonalizedHome(opts){
+  var o=opts||{};
   q('search-filters').style.display=isSearchMode?'flex':'none';
   syncHomeShelvesVisibility();
   renderPersonalizedBanner();
   if(authState.signed_in&&!(authState.taste&&authState.taste.has_history)){
     rawHomeVideos=[];
     homeVideos=[];
+    homeNextToken='';
     q('home-feed-hdr').textContent='Start Watching to Personalize';
     q('home-feed-cnt').textContent='0 recommendations yet';
     renderGrid('grid-home',[],'No recommendations yet — search above or click a topic chip and watch a video to unlock your personal Telugu/genre recommendations.');
+    syncHomeLoadSentinel();
     saveAppState();
     return;
   }
-  apiFetch('/api/recommendations?mode=home').then(function(r){return r.json();}).then(function(d){
+  apiFetch('/api/recommendations?mode=home&refresh='+homeRefreshTick).then(function(r){return r.json();}).then(function(d){
     if(d&&d.personalized===false&&authState.signed_in){
       rawHomeVideos=[];
       homeVideos=[];
+      homeNextToken='';
       q('home-feed-hdr').textContent='Start Watching to Personalize';
       q('home-feed-cnt').textContent='0 recommendations yet';
       renderGrid('grid-home',[],'No recommendations yet — search above or click a topic chip and watch a video to unlock your personal Telugu/genre recommendations.');
+      syncHomeLoadSentinel();
       saveAppState();
       return;
     }
     if(d&&d.personalized&&Array.isArray(d.items)&&d.items.length){
       var tag=[titleCase(d.lang),titleCase(d.genre)].filter(Boolean).join(' · ');
       q('home-feed-hdr').textContent=tag?('Recommended · '+tag):'Recommended Videos';
+      homeFeedMode='recs';
+      homeFeedQuery=d.query||'';
+      homeNextToken=d.next_token||'';
       rawHomeVideos=d.items;
       applyFeedFilters();
+      syncHomeLoadSentinel();
       saveAppState();
       return;
     }
-    loadFeed('trending tech documentary music 2026','Recommended Videos');
+    loadFeed('__fresh_home__','Recommended Videos',o);
   }).catch(function(){
-    loadFeed('trending tech documentary music 2026','Recommended Videos');
+    loadFeed('__fresh_home__','Recommended Videos',o);
   });
 }
 
-function loadFeed(queryTerm,hdrLabel){
+function loadFeed(queryTerm,hdrLabel,opts){
+  var o=opts||{};
   q('search-filters').style.display=isSearchMode?'flex':'none';
   syncHomeShelvesVisibility();
   renderPersonalizedBanner();
   if(queryTerm==='__archive__'){
     setView('home');
     q('home-feed-hdr').textContent='Open Cinema (Direct MP4)';
+    homeNextToken='';
     rawHomeVideos=archiveVideos.slice();
     applyFeedFilters();
+    syncHomeLoadSentinel();
     return;
   }
   q('home-feed-hdr').textContent=hdrLabel||'Recommended Videos';
-  if(feedCache[queryTerm]&&!isSearchMode){
-    rawHomeVideos=feedCache[queryTerm].slice();
-    applyFeedFilters();
-    return;
-  }
-  renderSkeletonGrid('grid-home',8);
-  var url='/api/yt/feed?q='+encodeURIComponent(queryTerm)+(isSearchMode?'&track=1':'');
+  renderSkeletonGrid('grid-home',12);
+  homeFeedMode='feed';
+  homeFeedQuery=queryTerm;
+  homeNextToken='';
+  var url='/api/yt/feed?q='+encodeURIComponent(queryTerm)+'&refresh='+homeRefreshTick+(isSearchMode?'&track=1':'');
   apiFetch(url).then(function(r){return r.json();}).then(function(d){
     rawHomeVideos=(d&&d.items)||[];
-    if(rawHomeVideos.length&&!isSearchMode)feedCache[queryTerm]=rawHomeVideos.slice();
+    homeNextToken=(d&&d.next_token)||'';
+    if(d&&d.query)homeFeedQuery=d.query;
     applyFeedFilters();
+    syncHomeLoadSentinel();
     saveAppState();
-  }).catch(function(){renderGrid('grid-home',[],'Unable to reach video feed.');});
+  }).catch(function(){renderGrid('grid-home',[],'Unable to reach video feed.');syncHomeLoadSentinel();});
+}
+
+function loadMoreHomeFeed(){
+  if(homeLoadingMore||curView!=='home'||searchFilter==='archive')return;
+  if(authState.signed_in&&!(authState.taste&&authState.taste.has_history))return;
+  homeLoadingMore=true;
+  syncHomeLoadSentinel();
+  var u='';
+  if(homeNextToken){
+    u='/api/yt/feed?continuation='+encodeURIComponent(homeNextToken);
+  }else{
+    homeRefreshTick++;
+    var nextSeed=(isSearchMode||activeHomeCat!=='all')?(homeFeedQuery||'__fresh_home__'):'__fresh_home__';
+    u='/api/yt/feed?q='+encodeURIComponent(nextSeed)+'&refresh='+homeRefreshTick;
+  }
+  apiFetch(u).then(function(r){return r.json();}).then(function(d){
+    homeLoadingMore=false;
+    homeNextToken=(d&&d.next_token)||'';
+    var items=(d&&d.items)||[];
+    appendHomeCards(items);
+    syncHomeLoadSentinel();
+  }).catch(function(){
+    homeLoadingMore=false;
+    syncHomeLoadSentinel();
+  });
+}
+
+if(q('btn-load-more-home'))q('btn-load-more-home').addEventListener('click',loadMoreHomeFeed);
+if(q('btn-home-refresh'))q('btn-home-refresh').addEventListener('click',function(){
+  homeRefreshTick++;
+  if(isSearchMode&&q('q-in')&&q('q-in').value.trim()){
+    loadFeed(q('q-in').value.trim(),'Search: "'+q('q-in').value.trim()+'"',{refresh:true});
+  }else if(activeHomeCat&&activeHomeCat!=='all'){
+    loadFeed(activeHomeCat,q('home-feed-hdr').textContent,{refresh:true});
+  }else{
+    loadPersonalizedHome({refresh:true});
+  }
+});
+
+if(q('main-scroll')){
+  q('main-scroll').addEventListener('scroll',function(){
+    var sc=q('main-scroll');
+    if(sc.scrollHeight-sc.scrollTop-sc.clientHeight<700){
+      if(curView==='home')loadMoreHomeFeed();
+      else if(curView==='music')loadMoreMusicFeed();
+    }
+  },{passive:true});
+}
+if(typeof IntersectionObserver==='function'){
+  var ktObs=new IntersectionObserver(function(entries){
+    entries.forEach(function(en){
+      if(!en.isIntersecting)return;
+      if(en.target.id==='home-load-sentinel'&&curView==='home')loadMoreHomeFeed();
+      if(en.target.id==='music-scroll-sentinel'&&curView==='music')loadMoreMusicFeed();
+    });
+  },{root:q('main-scroll')||null,rootMargin:'400px'});
+  if(q('home-load-sentinel'))ktObs.observe(q('home-load-sentinel'));
+  if(q('music-scroll-sentinel'))ktObs.observe(q('music-scroll-sentinel'));
 }
 
 function loadShortsFeed(){
   apiFetch('/api/yt/feed?q='+encodeURIComponent('shorts trending music tech 2026')+'&shorts=1').then(function(r){return r.json();}).then(function(d){
     shortsVideos=(d&&d.items)||[];
+    shortsNextToken=(d&&d.next_token)||'';
     var row=q('grid-shorts-strip');row.replaceChildren();
-    shortsVideos.slice(0,12).forEach(function(s,idx){
+    shortsVideos.slice(0,16).forEach(function(s,idx){
       var c=el('div','s-card');
       c.tabIndex=0;
       c.addEventListener('keydown',function(ev){if(ev.key==='Enter'){ev.preventDefault();curShortIdx=idx;setView('shorts');}});

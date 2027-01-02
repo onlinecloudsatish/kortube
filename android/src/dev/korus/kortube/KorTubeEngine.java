@@ -803,12 +803,20 @@ public class KorTubeEngine {
                 writeResp(rawOut, "200 OK", "text/plain", "OK");
             } else if ("GET".equals(method) && "/api/yt/feed".equals(pathOnly)) {
                 Map<String, String> qm = parseFormKv(queryStr);
-                String term = qm.getOrDefault("q", "trending tech documentary 2026");
+                String term = qm.getOrDefault("q", "__fresh_home__");
+                String cont = qm.getOrDefault("continuation", "").trim();
                 boolean shortsOnly = "1".equals(qm.get("shorts"));
-                if ("1".equals(qm.get("track")) && !term.trim().isEmpty()) {
-                    store.recordTaste("", "", term.trim(), 2L);
+                long refreshNum = parseLongSafe(qm.get("refresh"), 0L);
+                String effTerm = cont.isEmpty() ? selectFreshSeed(term, refreshNum, "", "") : term;
+                if ("1".equals(qm.get("track")) && cont.isEmpty() && !effTerm.trim().isEmpty()) {
+                    store.recordTaste("", "", effTerm.trim(), 2L);
                 }
-                writeResp(rawOut, "200 OK", "application/json", fetchYtFeedJson(term, shortsOnly));
+                writeResp(rawOut, "200 OK", "application/json", fetchYtFeedPageJson(effTerm, cont, shortsOnly));
+            } else if ("GET".equals(method) && "/api/yt/next".equals(pathOnly)) {
+                Map<String, String> qm = parseFormKv(queryStr);
+                String vid = qm.getOrDefault("v", "").trim();
+                String cont = qm.getOrDefault("continuation", "").trim();
+                writeResp(rawOut, "200 OK", "application/json", fetchYtNextPageJson(vid, cont));
             } else if ("GET".equals(method) && "/api/archive/videos".equals(pathOnly)) {
                 Map<String, String> qm = parseFormKv(queryStr);
                 String term = qm.getOrDefault("q", "blender animation");
@@ -1140,15 +1148,23 @@ public class KorTubeEngine {
         } else {
             recQ = buildRecommendationQuery(effLang, effGenre, mode);
         }
+        String cont = qm.getOrDefault("continuation", "").trim();
+        long refreshNum = parseLongSafe(qm.get("refresh"), 0L);
+        if (cont.isEmpty() && refreshNum > 0) {
+            recQ = selectFreshSeed(recQ, refreshNum, effLang, effGenre);
+        }
 
-        List<YtCard> cards = fetchYtFeedCards(recQ, false);
-        final String fEffL = effLang;
-        final String fEffG = effGenre;
-        final String fTopL = tt[0];
-        final String fTopG = tt[1];
-        cards.sort((a, b) -> Integer.compare(
-                scoreCard(b, fEffL, fEffG, fTopL, fTopG),
-                scoreCard(a, fEffL, fEffG, fTopL, fTopG)));
+        YtFeedResult res = fetchYtFeedPageRes(recQ, cont, false);
+        List<YtCard> cards = res.items;
+        if (cont.isEmpty()) {
+            final String fEffL = effLang;
+            final String fEffG = effGenre;
+            final String fTopL = tt[0];
+            final String fTopG = tt[1];
+            cards.sort((a, b) -> Integer.compare(
+                    scoreCard(b, fEffL, fEffG, fTopL, fTopG),
+                    scoreCard(a, fEffL, fEffG, fTopL, fTopG)));
+        }
 
         List<String> chips = tasteSuggestionChips(effLang, effGenre);
         StringBuilder cj = new StringBuilder("[");
@@ -1160,6 +1176,7 @@ public class KorTubeEngine {
         return "{\"personalized\":true,\"lang\":\"" + jsonEsc(effLang)
                 + "\",\"genre\":\"" + jsonEsc(effGenre)
                 + "\",\"query\":\"" + jsonEsc(recQ)
+                + "\",\"next_token\":\"" + jsonEsc(res.nextToken)
                 + "\",\"chips\":" + cj
                 + ",\"items\":[" + cardsToJsonArray(cards) + "]}";
     }
@@ -1496,61 +1513,121 @@ public class KorTubeEngine {
         boolean isShort;
     }
 
-    private List<YtCard> fetchYtFeedCards(String term, boolean shortsOnly) {
-        List<YtCard> raw = new ArrayList<>();
-        try {
-            String url = "https://www.youtube.com/results?search_query="
-                    + URLEncoder.encode(term, "UTF-8");
-            String html = httpGet(url, null, 8000);
-            if (html != null && !html.isEmpty()) {
-                raw = parseYtCards(html);
-            }
-        } catch (Exception ignored) {
+    private static class YtFeedResult {
+        final List<YtCard> items;
+        final String nextToken;
+        YtFeedResult(List<YtCard> items, String nextToken) {
+            this.items = items;
+            this.nextToken = nextToken != null ? nextToken : "";
         }
+    }
 
+    private static final String[] FRESH_SEED_POOL = {
+            "trending viral videos documentaries tech music 2026",
+            "classic 90s 2000s evergreen hit music videos",
+            "telugu blockbuster video songs comedy 4k",
+            "stand up comedy full sets live shows",
+            "science space documentary full movie 4k",
+            "hindi evergreen classic songs 90s 2000s",
+            "acoustic live concert music sessions 4k",
+            "indie gaming walkthroughs retro classics",
+            "world travel nature 4k hdr documentary",
+            "telugu evergreen old classic songs jukebox",
+            "top coding tutorials systems rust engineering",
+            "best late night comedy sketches classics"
+    };
+
+    private static String selectFreshSeed(String term, long refresh, String lang, String genre) {
+        String tr = term == null ? "" : term.trim();
+        if ("__fresh_home__".equals(tr) || (refresh > 0 && "trending tech documentary music 2026".equals(tr))) {
+            int idx = (int) (Math.abs(refresh) % FRESH_SEED_POOL.length);
+            return FRESH_SEED_POOL[idx];
+        }
+        if (refresh > 0 && lang != null && !lang.isEmpty()) {
+            String[] mods = {
+                    "trending latest 2026",
+                    "evergreen old classic hits 90s 2000s",
+                    "full jukebox collection",
+                    "best viral scenes and clips"
+            };
+            String m = mods[(int) (Math.abs(refresh) % mods.length)];
+            return (lang + " " + (genre == null ? "" : genre) + " " + m).replaceAll("\\s+", " ").trim();
+        }
+        if (refresh > 0 && !tr.isEmpty()) {
+            String[] tags = {"", "classic hits", "full collection", "2026", "best of"};
+            String tag = tags[(int) (Math.abs(refresh) % tags.length)];
+            if (!tag.isEmpty()) return tr + " " + tag;
+        }
+        return tr.isEmpty() ? FRESH_SEED_POOL[0] : tr;
+    }
+
+    private static String httpPostJson(String urlStr, String jsonBody, int timeoutMs) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Origin", "https://www.youtube.com");
+            conn.setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(jsonBody.getBytes(StandardCharsets.UTF_8));
+            }
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            try (InputStream is = new BufferedInputStream(conn.getInputStream())) {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = is.read(buf)) >= 0) {
+                    baos.write(buf, 0, n);
+                    if (baos.size() > 4 * 1024 * 1024) break;
+                }
+                return baos.toString(StandardCharsets.UTF_8.name());
+            }
+        } catch (IOException e) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private YtFeedResult fetchYtFeedPageRes(String term, String continuation, boolean shortsOnly) {
+        String cont = continuation != null ? continuation.trim() : "";
+        String body = !cont.isEmpty()
+                ? "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}},\"continuation\":\"" + jsonEsc(cont) + "\"}"
+                : "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}},\"query\":\"" + jsonEsc(term) + "\"}";
+        String raw = httpPostJson("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", body, 10000);
+        if ((raw == null || raw.isEmpty()) && cont.isEmpty()) {
+            try {
+                String url = "https://www.youtube.com/results?search_query=" + URLEncoder.encode(term, "UTF-8");
+                raw = httpGet(url, null, 8000);
+            } catch (Exception ignored) {
+            }
+        }
+        YtFeedResult res = (raw != null && !raw.isEmpty())
+                ? parseYtInnerTube(raw)
+                : new YtFeedResult(new ArrayList<>(), "");
+        List<YtCard> cards = res.items;
         if (shortsOnly) {
             List<YtCard> s = new ArrayList<>();
-            for (YtCard c : raw) {
-                if (c.isShort) s.add(c);
-            }
-            if (!s.isEmpty()) raw = s;
+            for (YtCard c : cards) if (c.isShort) s.add(c);
+            if (!s.isEmpty()) cards = s;
+        } else {
+            List<YtCard> norm = new ArrayList<>();
+            for (YtCard c : cards) if (!c.isShort) norm.add(c);
+            if (norm.size() >= 8) cards = norm;
         }
-        if (raw.size() > 14) {
-            raw = new ArrayList<>(raw.subList(0, 14));
-        }
+        return new YtFeedResult(cards, res.nextToken);
+    }
 
-        final String refUrl = "http://localhost:" + boundPort + "/";
-        List<YtCard> verified = new ArrayList<>();
-        ExecutorService exec = Executors.newFixedThreadPool(Math.max(1, Math.min(8, raw.size())));
-        try {
-            List<Future<YtCard>> futures = new ArrayList<>();
-            for (final YtCard c : raw) {
-                futures.add(exec.submit((Callable<YtCard>) () -> {
-                    String eurl = "https://www.youtube.com/embed/" + c.id;
-                    String eh = httpGet(eurl, refUrl, 6000);
-                    if (eh != null && !eh.contains("UNPLAYABLE")
-                            && (eh.contains("playableInEmbed\\\":true") || eh.contains("playableInEmbed\":true"))) {
-                        return c;
-                    }
-                    return null;
-                }));
-            }
-            for (Future<YtCard> f : futures) {
-                try {
-                    YtCard ok = f.get(7, TimeUnit.SECONDS);
-                    if (ok != null) verified.add(ok);
-                } catch (Exception ignored) {
-                }
-            }
-        } finally {
-            exec.shutdownNow();
-        }
-
-        if (verified.isEmpty()) {
-            int take = Math.min(10, raw.size());
-            verified = new ArrayList<>(raw.subList(0, take));
-        }
-        return verified;
+    private List<YtCard> fetchYtFeedCards(String term, boolean shortsOnly) {
+        return fetchYtFeedPageRes(term, "", shortsOnly).items;
     }
 
     private static String cardsToJsonArray(List<YtCard> verified) {
@@ -1573,29 +1650,59 @@ public class KorTubeEngine {
         return sb.toString();
     }
 
-    private String fetchYtFeedJson(String term, boolean shortsOnly) {
-        return "{\"items\":[" + cardsToJsonArray(fetchYtFeedCards(term, shortsOnly)) + "]}";
+    private String fetchYtFeedPageJson(String term, String continuation, boolean shortsOnly) {
+        YtFeedResult res = fetchYtFeedPageRes(term, continuation, shortsOnly);
+        return "{\"query\":\"" + jsonEsc(term) + "\",\"next_token\":\"" + jsonEsc(res.nextToken)
+                + "\",\"items\":[" + cardsToJsonArray(res.items) + "]}";
     }
 
-    private static List<YtCard> parseYtCards(String html) {
+    private String fetchYtNextPageJson(String videoId, String continuation) {
+        String cont = continuation != null ? continuation.trim() : "";
+        String body = !cont.isEmpty()
+                ? "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}},\"continuation\":\"" + jsonEsc(cont) + "\"}"
+                : "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}},\"videoId\":\"" + jsonEsc(videoId) + "\"}";
+        String raw = httpPostJson("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", body, 10000);
+        if (raw == null || raw.isEmpty()) {
+            return "{\"next_token\":\"\",\"items\":[]}";
+        }
+        YtFeedResult res = parseYtInnerTube(raw);
+        List<YtCard> filtered = new ArrayList<>();
+        for (YtCard c : res.items) {
+            if (!c.id.equals(videoId)) filtered.add(c);
+        }
+        return "{\"next_token\":\"" + jsonEsc(res.nextToken) + "\",\"items\":[" + cardsToJsonArray(filtered) + "]}";
+    }
+
+    private static YtFeedResult parseYtInnerTube(String raw) {
         List<YtCard> cards = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
-        String pat = "\"videoRenderer\":{\"videoId\":\"";
+        parseYtRendererList(raw, "\"videoRenderer\":{\"videoId\":\"", cards, seen, 60);
+        parseYtRendererList(raw, "\"compactVideoRenderer\":{\"videoId\":\"", cards, seen, 60);
+        parseYtLockupList(raw, cards, seen, 60);
+        parseYtShortsLockupList(raw, cards, seen, 75);
+        String nextTok = extractContinuationToken(raw);
+        return new YtFeedResult(cards, nextTok);
+    }
+
+    private static void parseYtRendererList(
+            String raw, String pat, List<YtCard> cards, Set<String> seen, int limit) {
         int idx = 0;
-        while (true) {
-            int pos = html.indexOf(pat, idx);
+        while (cards.size() < limit) {
+            int pos = raw.indexOf(pat, idx);
             if (pos < 0) break;
             int idStart = pos + pat.length();
             idx = idStart;
-            if (idStart + 11 > html.length()) break;
-            String id = html.substring(idStart, idStart + 11);
+            if (idStart + 11 > raw.length()) break;
+            String id = raw.substring(idStart, idStart + 11);
             if (!isYtId(id) || seen.contains(id)) continue;
             seen.add(id);
-            String win = html.substring(idStart, Math.min(html.length(), idStart + 4200));
+            String win = raw.substring(idStart, Math.min(raw.length(), idStart + 4200));
             String title = extractJsonFieldAfter(win, "\"title\":", "text");
+            if (title.isEmpty()) title = extractJsonFieldAfter(win, "\"title\":", "simpleText");
             if (title.isEmpty()) continue;
             String channel = extractJsonFieldAfter(win, "\"ownerText\":", "text");
             if (channel.isEmpty()) channel = extractJsonFieldAfter(win, "\"longBylineText\":", "text");
+            if (channel.isEmpty()) channel = extractJsonFieldAfter(win, "\"shortBylineText\":", "text");
             String views = extractJsonFieldAfter(win, "\"shortViewCountText\":", "simpleText");
             String published = extractJsonFieldAfter(win, "\"publishedTimeText\":", "simpleText");
             String dur = extractJsonFieldAfter(win, "\"lengthText\":", "simpleText");
@@ -1611,9 +1718,137 @@ public class KorTubeEngine {
             c.dur = dur.isEmpty() ? "LIVE" : dur;
             c.isShort = isShort;
             cards.add(c);
-            if (cards.size() >= 18) break;
         }
-        return cards;
+    }
+
+    private static void parseYtLockupList(String raw, List<YtCard> cards, Set<String> seen, int limit) {
+        String pat = "\"lockupViewModel\":{";
+        int idx = 0;
+        while (cards.size() < limit) {
+            int pos = raw.indexOf(pat, idx);
+            if (pos < 0) break;
+            int after = pos + pat.length();
+            idx = after;
+            String head = raw.substring(after, Math.min(raw.length(), after + 140));
+            if (head.contains("collectionThumbnailViewModel")) continue;
+            String win = raw.substring(after, Math.min(raw.length(), after + 6500));
+            String id = "";
+            for (String ipat : new String[]{"\"animationActivationTargetId\":\"", "\"watchEndpoint\":{\"videoId\":\"", "/vi/"}) {
+                int p = win.indexOf(ipat);
+                if (p >= 0 && p + ipat.length() + 11 <= win.length()) {
+                    String cand = win.substring(p + ipat.length(), p + ipat.length() + 11);
+                    if (isYtId(cand)) { id = cand; break; }
+                }
+            }
+            if (id.isEmpty() || seen.contains(id)) continue;
+            String title = extractJsonFieldAfter(win, "\"lockupMetadataViewModel\":", "content");
+            if (title.isEmpty()) continue;
+            seen.add(id);
+            String dur = extractJsonFieldAfter(win, "\"thumbnailBottomOverlayViewModel\":", "text");
+            String ch = "", views = "", pub = "";
+            int mr = win.indexOf("\"metadataRows\":[");
+            if (mr >= 0) {
+                String msub = win.substring(mr, Math.min(win.length(), mr + 2400));
+                int p = 0, partIdx = 0;
+                while (partIdx < 3) {
+                    int cp = msub.indexOf("\"content\":\"", p);
+                    if (cp < 0) break;
+                    String v = extractJsonFieldAfter(msub.substring(cp), "", "content");
+                    if (v.isEmpty()) {
+                        v = extractJsonEscapedField("{" + msub.substring(cp), "content");
+                    }
+                    p = cp + 11;
+                    String vt = v.trim();
+                    if (!vt.isEmpty() && !"·".equals(vt) && !vt.startsWith("http")) {
+                        if (partIdx == 0) ch = vt;
+                        else if (partIdx == 1) views = vt;
+                        else pub = vt;
+                        partIdx++;
+                    }
+                }
+            }
+            String lowT = title.toLowerCase(Locale.ROOT);
+            boolean isShort = "SHORTS".equalsIgnoreCase(dur) || (!dur.isEmpty() && dur.startsWith("0:"))
+                    || lowT.contains("#shorts") || lowT.contains("#short");
+            YtCard c = new YtCard();
+            c.id = id;
+            c.title = title;
+            c.channel = ch.isEmpty() ? "Creator" : ch;
+            c.views = views.isEmpty() ? "Recommended" : views;
+            c.published = pub.isEmpty() ? "Recent" : pub;
+            c.dur = dur.isEmpty() ? "HD" : dur;
+            c.isShort = isShort;
+            cards.add(c);
+        }
+    }
+
+    private static void parseYtShortsLockupList(String raw, List<YtCard> cards, Set<String> seen, int limit) {
+        String pat = "\"shortsLockupViewModel\":{";
+        int idx = 0;
+        while (cards.size() < limit) {
+            int pos = raw.indexOf(pat, idx);
+            if (pos < 0) break;
+            int after = pos + pat.length();
+            idx = after;
+            String win = raw.substring(after, Math.min(raw.length(), after + 3200));
+            String id = "";
+            int sp = win.indexOf("\"shorts-shelf-item-");
+            if (sp >= 0 && sp + 19 + 11 <= win.length()) {
+                String cand = win.substring(sp + 19, sp + 30);
+                if (isYtId(cand)) id = cand;
+            }
+            if (id.isEmpty()) {
+                int rp = win.indexOf("\"reelWatchEndpoint\":{\"videoId\":\"");
+                if (rp >= 0 && rp + 32 + 11 <= win.length()) {
+                    String cand = win.substring(rp + 32, rp + 43);
+                    if (isYtId(cand)) id = cand;
+                }
+            }
+            if (id.isEmpty() || seen.contains(id)) continue;
+            String acc = extractJsonFieldAfter(win, "\"entityId\":", "accessibilityText");
+            int cut = acc.indexOf(" - play Short");
+            String clean = (cut > 0 ? acc.substring(0, cut) : acc).trim();
+            if (clean.isEmpty()) continue;
+            seen.add(id);
+            String title = clean, views = "Shorts";
+            int c2 = clean.lastIndexOf(", ");
+            if (c2 > 0) {
+                int c1 = clean.lastIndexOf(", ", c2 - 1);
+                if (c1 > 0) {
+                    title = clean.substring(0, c1).trim();
+                    views = clean.substring(c1 + 2, c2).trim();
+                }
+            }
+            YtCard c = new YtCard();
+            c.id = id;
+            c.title = title;
+            c.channel = "YouTube Shorts";
+            c.views = views;
+            c.published = "Shorts";
+            c.dur = "0:59";
+            c.isShort = true;
+            cards.add(c);
+        }
+    }
+
+    private static String extractContinuationToken(String raw) {
+        String last = "";
+        for (String marker : new String[]{"\"continuationItemRenderer\":{", "\"continuationItemViewModel\":{"}) {
+            int idx = 0;
+            while (true) {
+                int p = raw.indexOf(marker, idx);
+                if (p < 0) break;
+                idx = p + marker.length();
+                String win = raw.substring(idx, Math.min(raw.length(), idx + 4096));
+                int cp = win.indexOf("\"continuationCommand\":");
+                if (cp >= 0) {
+                    String tok = extractJsonEscapedField(win.substring(cp), "token");
+                    if (!tok.isEmpty()) last = tok;
+                }
+            }
+            if (!last.isEmpty()) break;
+        }
+        return last;
     }
 
     private static boolean isYtId(String s) {
@@ -1876,18 +2111,16 @@ public class KorTubeEngine {
         }
         String lang = (tt[0] == null || tt[0].isEmpty()) ? "telugu" : tt[0];
         String q1 = lang + " hit songs video audio 2026";
-        String q2 = lang + " audio tracks jukebox full songs";
+        String q2 = lang + " audio tracks jukebox classics";
         String q3 = lang + " full album lyrical jukebox";
-        List<YtCard> qp = fetchYtFeedCards(q1, false);
-        List<YtCard> at = fetchYtFeedCards(q2, false);
-        List<YtCard> al = fetchYtFeedCards(q3, false);
-        if (qp.size() > 10) qp = qp.subList(0, 10);
-        if (at.size() > 10) at = at.subList(0, 10);
-        if (al.size() > 10) al = al.subList(0, 10);
+        YtFeedResult qp = fetchYtFeedPageRes(q1, "", false);
+        YtFeedResult at = fetchYtFeedPageRes(q2, "", false);
+        YtFeedResult al = fetchYtFeedPageRes(q3, "", false);
         return "{\"lang\":\"" + jsonEsc(lang)
-                + "\",\"quick_picks\":[" + cardsToJsonArray(qp)
-                + "],\"audio_tracks\":[" + cardsToJsonArray(at)
-                + "],\"albums_live\":[" + cardsToJsonArray(al) + "]}";
+                + "\",\"next_token\":\"" + jsonEsc(qp.nextToken)
+                + "\",\"quick_picks\":[" + cardsToJsonArray(qp.items)
+                + "],\"audio_tracks\":[" + cardsToJsonArray(at.items)
+                + "],\"albums_live\":[" + cardsToJsonArray(al.items) + "]}";
     }
 
     private void handleDownload(OutputStream rawOut, ProfileStore store, Map<String, String> f) throws IOException {

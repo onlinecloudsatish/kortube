@@ -307,3 +307,44 @@ fn e2e_kortube_v030_music_lyrics_and_download_guard() {
     let _ = child.wait();
     let _ = fs::remove_dir_all(&ws);
 }
+
+#[test]
+fn e2e_kortube_innertube_infinite_feed_and_refresh() {
+    let ws = tmp_dir("inf_ws");
+    let bin = env!("CARGO_BIN_EXE_kortube");
+    let (mut child, addr) = spawn_kortube_ui(bin, &ws);
+
+    let r0 = http_req(&addr, "GET /api/yt/feed?q=__fresh_home__&refresh=0 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(r0.contains("\"items\":[{\"id\":"), "expected initial InnerTube items: {r0}");
+    let tok0 = extract_json_str(&r0, "next_token");
+    assert!(!tok0.is_empty(), "expected non-empty next_token in /api/yt/feed");
+
+    let tok0_enc: String = tok0
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'~' {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+
+    let r_next_page = http_req(
+        &addr,
+        &format!("GET /api/yt/feed?continuation={tok0_enc} HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+    );
+    assert!(r_next_page.contains("\"items\":[{\"id\":"), "expected continuation page items: {r_next_page}");
+
+    let r_ref1 = http_req(&addr, "GET /api/yt/feed?q=__fresh_home__&refresh=1 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let q0 = extract_json_str(&r0, "query");
+    let q1 = extract_json_str(&r_ref1, "query");
+    assert!(!q1.is_empty() && q0 != q1, "expected refresh=1 to rotate seed: q0={q0}, q1={q1}");
+
+    let r_upnext = http_req(&addr, "GET /api/yt/next?v=wmJhiKjMrEw HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(r_upnext.contains("\"items\":[{\"id\":"), "expected /api/yt/next items: {r_upnext}");
+
+    let _ = http_req(&addr, "GET /shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&ws);
+}
