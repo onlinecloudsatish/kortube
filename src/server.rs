@@ -178,6 +178,32 @@ pub fn build_sapisidhash_header_at(sapisid: &str, unix_secs: u64, origin: &str) 
     format!("SAPISIDHASH {unix_secs}_{hex}")
 }
 
+pub fn build_sapisidhash_header_multi(cookie: &str) -> Option<String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1_767_225_600);
+    let origin = "https://www.youtube.com";
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(s) = extract_yt_cookie_val(cookie, "SAPISID") {
+        let hex = sha1_hex(format!("{now} {s} {origin}").as_bytes());
+        parts.push(format!("SAPISIDHASH {now}_{hex}"));
+    }
+    if let Some(s1) = extract_yt_cookie_val(cookie, "__Secure-1PAPISID") {
+        let hex = sha1_hex(format!("{now} {s1} {origin}").as_bytes());
+        parts.push(format!("SAPISID1PHASH {now}_{hex}"));
+    }
+    if let Some(s3) = extract_yt_cookie_val(cookie, "__Secure-3PAPISID") {
+        let hex = sha1_hex(format!("{now} {s3} {origin}").as_bytes());
+        parts.push(format!("SAPISID3PHASH {now}_{hex}"));
+    }
+    if parts.is_empty() {
+        let sap = extract_sapisid(cookie)?;
+        parts.push(build_sapisidhash_header_at(&sap, now, origin));
+    }
+    Some(parts.join(" "))
+}
+
 pub fn build_sapisidhash_header(cookie: &str) -> Option<String> {
     let sap = extract_sapisid(cookie)?;
     let now = std::time::SystemTime::now()
@@ -185,6 +211,34 @@ pub fn build_sapisidhash_header(cookie: &str) -> Option<String> {
         .map(|d| d.as_secs())
         .unwrap_or(1_767_225_600);
     Some(build_sapisidhash_header_at(&sap, now, "https://www.youtube.com"))
+}
+
+#[derive(Clone, Default)]
+pub struct GoogleYtMeta {
+    pub page_id: String,
+    pub auth_user: String,
+    pub client_ver: String,
+    pub visitor: String,
+}
+
+fn load_google_yt_meta(user_dir: &Path) -> GoogleYtMeta {
+    let rf = |n: &str| {
+        fs::read_to_string(user_dir.join(n))
+            .unwrap_or_default()
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n' && c != '\0')
+            .collect::<String>()
+            .trim()
+            .to_string()
+    };
+    let ver = rf("yt_google_client_ver.txt");
+    let au = rf("yt_google_auth_user.txt");
+    GoogleYtMeta {
+        page_id: rf("yt_google_page_id.txt"),
+        auth_user: if au.is_empty() { "0".into() } else { au },
+        client_ver: if ver.is_empty() { "2.20261222.00.00".into() } else { ver },
+        visitor: rf("yt_google_visitor.txt"),
+    }
 }
 
 fn sanitize_cookie_header(raw: &str) -> String {
@@ -195,49 +249,81 @@ fn sanitize_cookie_header(raw: &str) -> String {
         .to_string()
 }
 
-pub fn http_post_json_authed(url: &str, json_body: &str, cookie: &str, timeout_secs: u32) -> String {
+pub fn http_post_json_authed_meta(
+    url: &str,
+    json_body: &str,
+    cookie: &str,
+    meta: &GoogleYtMeta,
+    timeout_secs: u32,
+) -> String {
     let clean_cookie = sanitize_cookie_header(cookie);
-    let auth = match build_sapisidhash_header(&clean_cookie) {
+    let auth = match build_sapisidhash_header_multi(&clean_cookie) {
         Some(a) => a,
         None => return http_post_json_str(url, json_body, timeout_secs),
     };
+    let ver = if meta.client_ver.is_empty() { "2.20261222.00.00" } else { meta.client_ver.as_str() };
+    let au = if meta.auth_user.is_empty() { "0" } else { meta.auth_user.as_str() };
     if NATIVE_ANDROID_MODE.load(Ordering::SeqCst) {
-        let sentinel = format!("__AUTH_POST_JSON__\n{clean_cookie}\n{auth}\n{json_body}");
+        let sentinel = format!(
+            "__AUTH_POST_JSON2__\n{clean_cookie}\n{auth}\n{ver}\n{au}\n{}\n{}\n{json_body}",
+            meta.page_id, meta.visitor
+        );
         return http_get_str(url, &sentinel, timeout_secs);
     }
     let t_s = timeout_secs.max(2).to_string();
     let cookie_hdr = format!("Cookie: {clean_cookie}");
     let auth_hdr = format!("Authorization: {auth}");
+    let ver_hdr = format!("X-Youtube-Client-Version: {ver}");
+    let au_hdr = format!("X-Goog-AuthUser: {au}");
     let mut cmd = std::process::Command::new("curl");
-    cmd.args([
-        "-sSLf",
-        "-m",
-        &t_s,
-        "-X",
-        "POST",
-        "-H",
-        "Content-Type: application/json",
-        "-H",
-        "Origin: https://www.youtube.com",
-        "-H",
-        "X-Origin: https://www.youtube.com",
-        "-H",
-        "X-Goog-AuthUser: 0",
-        "-H",
-        &cookie_hdr,
-        "-H",
-        &auth_hdr,
-        "-A",
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "--data-raw",
-        json_body,
-        url,
-    ]);
+    let mut args: Vec<String> = vec![
+        "-sSLf".into(),
+        "-m".into(),
+        t_s,
+        "-X".into(),
+        "POST".into(),
+        "-H".into(),
+        "Content-Type: application/json".into(),
+        "-H".into(),
+        "Origin: https://www.youtube.com".into(),
+        "-H".into(),
+        "Referer: https://www.youtube.com/".into(),
+        "-H".into(),
+        "X-Origin: https://www.youtube.com".into(),
+        "-H".into(),
+        "X-Youtube-Client-Name: 1".into(),
+        "-H".into(),
+        ver_hdr,
+        "-H".into(),
+        au_hdr,
+        "-H".into(),
+        cookie_hdr,
+        "-H".into(),
+        auth_hdr,
+        "-A".into(),
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".into(),
+    ];
+    if !meta.page_id.is_empty() {
+        args.push("-H".into());
+        args.push(format!("X-Goog-PageId: {}", meta.page_id));
+    }
+    if !meta.visitor.is_empty() {
+        args.push("-H".into());
+        args.push(format!("X-Goog-Visitor-Id: {}", meta.visitor));
+    }
+    args.push("--data-raw".into());
+    args.push(json_body.into());
+    args.push(url.into());
+    cmd.args(args);
     cmd.output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default()
+}
+
+pub fn http_post_json_authed(url: &str, json_body: &str, cookie: &str, timeout_secs: u32) -> String {
+    http_post_json_authed_meta(url, json_body, cookie, &GoogleYtMeta::default(), timeout_secs)
 }
 
 pub fn http_post_json_with_ua(
@@ -892,18 +978,45 @@ fn parse_yt_innertube_cards_and_token(raw: &str) -> (Vec<YtCard>, String) {
     parse_yt_renderer_cards(raw, &mut cards, "\"gridVideoRenderer\":{\"videoId\":\"", 60);
     parse_yt_renderer_cards(raw, &mut cards, "\"compactVideoRenderer\":{\"videoId\":\"", 60);
     parse_yt_renderer_cards(raw, &mut cards, "\"playlistVideoRenderer\":{\"videoId\":\"", 60);
+    parse_yt_renderer_cards(raw, &mut cards, "\"reelItemRenderer\":{\"videoId\":\"", 75);
     parse_yt_lockup_cards(raw, &mut cards, 60);
     parse_yt_shorts_lockup_cards(raw, &mut cards, 75);
     let next_token = extract_continuation_token(raw);
     (cards, next_token)
 }
 
-fn fetch_yt_account_profile(cookie: &str) -> (String, String) {
-    let body = "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}}}";
-    let raw = http_post_json_authed(
+fn parse_yt_channel_items(raw: &str) -> Vec<String> {
+    let mut chans: Vec<String> = Vec::new();
+    for pat in ["\"channelRenderer\":{", "\"gridChannelRenderer\":{"] {
+        let mut rest = raw;
+        while chans.len() < 40 {
+            let Some(pos) = rest.find(pat) else { break };
+            let after = &rest[pos + pat.len()..];
+            let win = safe_prefix(after, 2600);
+            let mut title = extract_json_field_after(win, "\"title\":", "simpleText");
+            if title.is_empty() {
+                title = extract_json_field_after(win, "\"title\":", "text");
+            }
+            if !title.is_empty() && !chans.iter().any(|x| x.eq_ignore_ascii_case(&title)) {
+                chans.push(title);
+            }
+            rest = after;
+        }
+    }
+    chans
+}
+
+fn fetch_yt_account_profile_meta(cookie: &str, meta: &GoogleYtMeta) -> (String, String) {
+    let ver = if meta.client_ver.is_empty() { "2.20261222.00.00" } else { meta.client_ver.as_str() };
+    let body = format!(
+        "{{\"context\":{{\"client\":{{\"clientName\":\"WEB\",\"clientVersion\":\"{}\",\"hl\":\"en\",\"gl\":\"IN\"}}}}}}",
+        json_esc(ver)
+    );
+    let raw = http_post_json_authed_meta(
         "https://www.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false",
-        body,
+        &body,
         cookie,
+        meta,
         8,
     );
     if raw.is_empty() {
@@ -953,45 +1066,89 @@ fn parse_yt_playlist_items(raw: &str) -> Vec<(String, String, String, String)> {
     pls
 }
 
-fn fetch_yt_browse_page(cookie: &str, browse_id: &str, continuation: &str) -> (Vec<YtCard>, String, String) {
-    let body = if !continuation.trim().is_empty() {
-        format!(
-            "{{\"context\":{{\"client\":{{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}}}},\"continuation\":\"{}\"}}",
-            json_esc(continuation.trim())
-        )
+fn build_yt_browse_body(client_name: &str, ver: &str, meta: &GoogleYtMeta, browse_id: &str, continuation: &str) -> String {
+    let vis_field = if meta.visitor.is_empty() {
+        String::new()
     } else {
-        format!(
-            "{{\"context\":{{\"client\":{{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}}}},\"browseId\":\"{}\"}}",
-            json_esc(browse_id)
-        )
+        format!(",\"visitorData\":\"{}\"", json_esc(&meta.visitor))
     };
-    let raw = http_post_json_authed(
+    let user_obj = if meta.page_id.is_empty() {
+        "{\"lockedSafetyMode\":false}".to_string()
+    } else {
+        format!("{{\"lockedSafetyMode\":false,\"onBehalfOfUser\":\"{}\"}}", json_esc(&meta.page_id))
+    };
+    let ctx = format!(
+        "\"context\":{{\"client\":{{\"clientName\":\"{}\",\"clientVersion\":\"{}\",\"hl\":\"en\",\"gl\":\"IN\"{vis_field}}},\"user\":{user_obj}}}",
+        json_esc(client_name),
+        json_esc(ver)
+    );
+    if !continuation.trim().is_empty() {
+        format!("{{{ctx},\"continuation\":\"{}\"}}", json_esc(continuation.trim()))
+    } else {
+        format!("{{{ctx},\"browseId\":\"{}\"}}", json_esc(browse_id))
+    }
+}
+
+fn fetch_yt_browse_page_meta(
+    cookie: &str,
+    meta: &GoogleYtMeta,
+    browse_id: &str,
+    continuation: &str,
+) -> (Vec<YtCard>, String, String) {
+    let ver = if meta.client_ver.is_empty() { "2.20261222.00.00" } else { meta.client_ver.as_str() };
+    let body = build_yt_browse_body("WEB", ver, meta, browse_id, continuation);
+    let raw = http_post_json_authed_meta(
         "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false",
         &body,
         cookie,
+        meta,
         12,
     );
-    if raw.is_empty() {
-        return (Vec::new(), String::new(), String::new());
+    let (cards, next_tok) = if !raw.is_empty() {
+        parse_yt_innertube_cards_and_token(&raw)
+    } else {
+        (Vec::new(), String::new())
+    };
+    if !cards.is_empty() || !continuation.trim().is_empty() {
+        return (cards, next_tok, raw);
     }
-    let (cards, next_tok) = parse_yt_innertube_cards_and_token(&raw);
-    (cards, next_tok, raw)
+    let mbody = build_yt_browse_body("MWEB", "2.20261222.00.00", meta, browse_id, continuation);
+    let mraw = http_post_json_authed_meta(
+        "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false",
+        &mbody,
+        cookie,
+        meta,
+        12,
+    );
+    if mraw.is_empty() {
+        return (cards, next_tok, raw);
+    }
+    let (mcards, mnext) = parse_yt_innertube_cards_and_token(&mraw);
+    if !mcards.is_empty() {
+        (mcards, mnext, mraw)
+    } else {
+        (cards, next_tok, raw)
+    }
 }
 
 fn select_fresh_seed(term: &str, refresh: u64, lang: &str, _genre: &str) -> String {
     const FRESH_POOL: &[&str] = &[
-        "trending viral videos documentaries tech music 2026",
-        "classic 90s 2000s evergreen hit music videos",
-        "telugu blockbuster video songs comedy 4k",
-        "stand up comedy full sets live shows",
-        "science space documentary full movie 4k",
-        "hindi evergreen classic songs 90s 2000s",
-        "acoustic live concert music sessions 4k",
-        "indie gaming walkthroughs retro classics",
-        "world travel nature 4k hdr documentary",
+        "trending viral videos music tech 2026",
+        "live news headlines world updates today",
+        "telugu latest video songs trailer 4k",
+        "stand up comedy live special full",
+        "science space exploration 4k documentary",
+        "hindi bollywood new hits video songs",
+        "gaming walkthrough highlights 4k 60fps",
+        "acoustic live sessions concert 4k",
+        "cinematic travel drone 4k hdr film",
+        "rust systems engineering tech conference",
         "telugu evergreen old classic songs jukebox",
-        "top coding tutorials systems rust engineering",
-        "best late night comedy sketches classics",
+        "sports highlights thrilling moments 2026",
+        "movie behind the scenes vfx breakdown",
+        "hollywood action trailer 4k ultra hd",
+        "cooking street food world tour 4k",
+        "astronomy black holes cosmos documentary",
     ];
     let tr = term.trim();
     if tr == "__fresh_home__" || (refresh > 0 && tr == "trending tech documentary music 2026") {
@@ -1009,7 +1166,7 @@ fn select_fresh_seed(term: &str, refresh: u64, lang: &str, _genre: &str) -> Stri
         return lang_pool[(refresh as usize) % lang_pool.len()].clone();
     }
     if refresh > 0 && !tr.is_empty() {
-        let tags = ["", "classic hits", "full collection", "2026", "best of"];
+        let tags = ["", "classic hits", "full collection", "latest", "best of"];
         let tag = tags[(refresh as usize) % tags.len()];
         if !tag.is_empty() {
             return format!("{tr} {tag}");
@@ -1022,19 +1179,49 @@ fn select_fresh_seed(term: &str, refresh: u64, lang: &str, _genre: &str) -> Stri
     }
 }
 
-fn fetch_yt_feed_page(
+fn fetch_yt_hub_browse_cards(hub_id: &str, shorts_only: bool) -> (Vec<YtCard>, String) {
+    let body = format!(
+        "{{\"context\":{{\"client\":{{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261222.00.00\",\"hl\":\"en\",\"gl\":\"IN\"}}}},\"browseId\":\"{}\"}}",
+        json_esc(hub_id)
+    );
+    let raw = http_post_json_str(
+        "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false",
+        &body,
+        10,
+    );
+    if raw.is_empty() {
+        return (Vec::new(), String::new());
+    }
+    let (mut cards, next_token) = parse_yt_innertube_cards_and_token(&raw);
+    if shorts_only {
+        let s: Vec<YtCard> = cards.iter().filter(|c| c.is_short).cloned().collect();
+        if !s.is_empty() { cards = s; }
+    } else {
+        let normal: Vec<YtCard> = cards.iter().filter(|c| !c.is_short).cloned().collect();
+        if normal.len() >= 8 { cards = normal; }
+    }
+    (cards, next_token)
+}
+
+fn fetch_yt_feed_page_sp(
     term: &str,
     continuation: &str,
     shorts_only: bool,
+    params_sp: &str,
 ) -> (Vec<YtCard>, String) {
+    let sp_part = if !params_sp.is_empty() && continuation.trim().is_empty() {
+        format!(",\"params\":\"{}\"", json_esc(params_sp))
+    } else {
+        String::new()
+    };
     let body = if !continuation.trim().is_empty() {
         format!(
-            "{{\"context\":{{\"client\":{{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}}}},\"continuation\":\"{}\"}}",
+            "{{\"context\":{{\"client\":{{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261222.00.00\",\"hl\":\"en\",\"gl\":\"IN\"}}}},\"continuation\":\"{}\"}}",
             json_esc(continuation.trim())
         )
     } else {
         format!(
-            "{{\"context\":{{\"client\":{{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}}}},\"query\":\"{}\"}}",
+            "{{\"context\":{{\"client\":{{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261222.00.00\",\"hl\":\"en\",\"gl\":\"IN\"}}}},\"query\":\"{}\"{sp_part}}}",
             json_esc(term)
         )
     };
@@ -1065,6 +1252,14 @@ fn fetch_yt_feed_page(
         }
     }
     (cards, next_token)
+}
+
+fn fetch_yt_feed_page(
+    term: &str,
+    continuation: &str,
+    shorts_only: bool,
+) -> (Vec<YtCard>, String) {
+    fetch_yt_feed_page_sp(term, continuation, shorts_only, "")
 }
 
 fn fetch_yt_next_page(video_id: &str, continuation: &str) -> (Vec<YtCard>, String) {
@@ -1495,9 +1690,16 @@ pub fn serve_http_ui_with_shutdown(
                         let (lang, genre) = st.top_taste();
                         let has_hist = !st.history.is_empty()
                             || !st.lang_scores.is_empty()
-                            || !st.genre_scores.is_empty();
+                            || !st.genre_scores.is_empty()
+                            || !st.subscriptions.is_empty()
+                            || !st.likes.is_empty()
+                            || st.playlists.iter().any(|p| !p.1.video_ids.is_empty());
                         let rec_q = if has_hist {
-                            build_recommendation_query(&lang, &genre, "home")
+                            if lang.is_empty() && genre.is_empty() && !st.subscriptions.is_empty() {
+                                st.subscriptions.last().cloned().unwrap_or_default()
+                            } else {
+                                build_recommendation_query(&lang, &genre, "home")
+                            }
                         } else {
                             String::new()
                         };
@@ -1545,7 +1747,8 @@ pub fn serve_http_ui_with_shutdown(
                             .trim()
                             .to_string();
                         if !yt_cookie.is_empty() && mode == "home" && seed_title.trim().is_empty() && seed_query.trim().is_empty() {
-                            let (gcards, gnext, _) = fetch_yt_browse_page(&yt_cookie, "FEwhat_to_watch", cont_early);
+                            let meta = load_google_yt_meta(&user_dir);
+                            let (gcards, gnext, _) = fetch_yt_browse_page_meta(&yt_cookie, &meta, "FEwhat_to_watch", cont_early);
                             if !gcards.is_empty() {
                                 let (tl, tg) = lib.lock().unwrap().top_taste();
                                 let chips: Vec<String> = taste_suggestion_chips(&tl, &tg)
@@ -1565,13 +1768,16 @@ pub fn serve_http_ui_with_shutdown(
                             }
                         }
                         let seed_taste = extract_taste_signals(seed_title, seed_channel, seed_query);
-                        let (top_lang, top_genre, has_hist) = {
+                        let (top_lang, top_genre, has_hist, subs_snap) = {
                             let st = lib.lock().unwrap();
                             let (l, g) = st.top_taste();
                             let hh = !st.history.is_empty()
                                 || !st.lang_scores.is_empty()
-                                || !st.genre_scores.is_empty();
-                            (l, g, hh)
+                                || !st.genre_scores.is_empty()
+                                || !st.subscriptions.is_empty()
+                                || !st.likes.is_empty()
+                                || st.playlists.iter().any(|p| !p.1.video_ids.is_empty());
+                            (l, g, hh, st.subscriptions.clone())
                         };
                         let eff_lang = if !seed_taste.0.is_empty() {
                             seed_taste.0.clone()
@@ -1602,6 +1808,8 @@ pub fn serve_http_ui_with_shutdown(
                             seed_query.trim().to_string()
                         } else if eff_lang.is_empty() && eff_genre.is_empty() && !seed_title.trim().is_empty() {
                             seed_title.split_whitespace().take(4).collect::<Vec<_>>().join(" ")
+                        } else if eff_lang.is_empty() && eff_genre.is_empty() && !subs_snap.is_empty() {
+                            subs_snap[(refresh_num as usize) % subs_snap.len()].clone()
                         } else {
                             build_recommendation_query(&eff_lang, &eff_genre, mode)
                         };
@@ -1610,8 +1818,18 @@ pub fn serve_http_ui_with_shutdown(
                         } else {
                             base_q
                         };
-                        let (mut cards, next_token) = fetch_yt_feed_page(&rec_q, cont, false);
-                        if cont.is_empty() {
+                        let sp_rec = if cont.is_empty() && refresh_num % 2 == 1 { "EgIIAw%3D%3D" } else { "" };
+                        let (mut cards, next_token) = fetch_yt_feed_page_sp(&rec_q, cont, false, sp_rec);
+                        if cont.is_empty() && mode == "home" && !subs_snap.is_empty() && seed_title.trim().is_empty() {
+                            let sub_ch = &subs_snap[(refresh_num as usize) % subs_snap.len()];
+                            let (sub_cards, _) = fetch_yt_feed_page_sp(sub_ch, "", false, "CAI%3D");
+                            for sc in sub_cards.into_iter().take(6).rev() {
+                                if !cards.iter().any(|x| x.id == sc.id) {
+                                    cards.insert(0, sc);
+                                }
+                            }
+                        }
+                        if cont.is_empty() && subs_snap.is_empty() {
                             cards.sort_by_key(|c| {
                                 let (cl, cg) = extract_taste_signals(&c.title, &c.channel, "");
                                 let mut sc = 0i32;
@@ -1977,7 +2195,7 @@ pub fn serve_http_ui_with_shutdown(
                         let refresh_num: u64 = if raw_refresh == "auto" || (raw_refresh.is_empty() && term == "__fresh_home__") {
                             std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
-                                .map(|d| ((d.as_millis() as u64) / 2000) % 97 + 1)
+                                .map(|d| ((d.as_millis() as u64) / 1000) % 10007 + 1)
                                 .unwrap_or(1)
                         } else {
                             raw_refresh.parse().unwrap_or(0)
@@ -1989,7 +2207,8 @@ pub fn serve_http_ui_with_shutdown(
                                 .trim()
                                 .to_string();
                             if !yt_cookie.is_empty() {
-                                let (gcards, gnext, _) = fetch_yt_browse_page(&yt_cookie, "FEwhat_to_watch", cont);
+                                let meta = load_google_yt_meta(&user_dir);
+                                let (gcards, gnext, _) = fetch_yt_browse_page_meta(&yt_cookie, &meta, "FEwhat_to_watch", cont);
                                 if !gcards.is_empty() {
                                     write_resp(
                                         &mut stream,
@@ -2004,6 +2223,31 @@ pub fn serve_http_ui_with_shutdown(
                                     return;
                                 }
                             }
+                            if cont.is_empty() && refresh_num > 0 && refresh_num % 4 == 0 {
+                                const LIVE_HUBS: &[&str] = &[
+                                    "UC4R8DWoMoI7CAwX8_LjQHig",
+                                    "UCOpNcN46UbXVtpKMrmU4Abg",
+                                    "UCYfdidRxbB8Qhf0Nx7ioOYw",
+                                    "UCEgdi0XIXXZ-qJOFPf4JSKw",
+                                ];
+                                let hub_id = LIVE_HUBS[((refresh_num / 4) as usize) % LIVE_HUBS.len()];
+                                let (mut hcards, hnext) = fetch_yt_hub_browse_cards(hub_id, false);
+                                if !hcards.is_empty() {
+                                    let rot = (refresh_num as usize) % hcards.len();
+                                    hcards.rotate_left(rot);
+                                    write_resp(
+                                        &mut stream,
+                                        "200 OK",
+                                        "application/json",
+                                        &format!(
+                                            "{{\"query\":\"youtube_live_hub\",\"source\":\"youtube_browse\",\"next_token\":\"{}\",\"items\":[{}]}}",
+                                            json_esc(&hnext),
+                                            cards_to_json(&hcards)
+                                        ),
+                                    );
+                                    return;
+                                }
+                            }
                         }
                         let eff_term = if cont.is_empty() {
                             select_fresh_seed(term, refresh_num, "", "")
@@ -2013,7 +2257,17 @@ pub fn serve_http_ui_with_shutdown(
                         if track && cont.is_empty() && !eff_term.trim().is_empty() {
                             lib.lock().unwrap().record_taste("", "", &eff_term, 2);
                         }
-                        let (verified, next_token) = fetch_yt_feed_page(&eff_term, cont, shorts_only);
+                        let sp = if cont.is_empty() && term == "__fresh_home__" && !shorts_only {
+                            const SP_POOL: &[&str] = &["EgIIAw%3D%3D", "CAI%3D", "", "EgIIAg%3D%3D"];
+                            SP_POOL[(refresh_num as usize) % SP_POOL.len()]
+                        } else {
+                            ""
+                        };
+                        let (mut verified, next_token) = fetch_yt_feed_page_sp(&eff_term, cont, shorts_only, sp);
+                        if cont.is_empty() && !verified.is_empty() && refresh_num > 0 && term == "__fresh_home__" {
+                            let rot = (refresh_num as usize) % verified.len();
+                            verified.rotate_left(rot);
+                        }
                         write_resp(
                             &mut stream,
                             "200 OK",
@@ -2063,17 +2317,25 @@ pub fn serve_http_ui_with_shutdown(
                         );
                     } else if method == "POST" && path_only == "/api/yt/google_auth" {
                         let trim_b = body.trim();
-                        let (cookie_val, hint_name) = if trim_b.starts_with('{') {
+                        let (cookie_val, hint_name, page_id, auth_user, client_ver, visitor) = if trim_b.starts_with('{') {
                             let fake = format!("\"root\":{trim_b}");
                             (
                                 extract_json_field_after(&fake, "\"root\":", "cookie"),
                                 extract_json_field_after(&fake, "\"root\":", "name"),
+                                extract_json_field_after(&fake, "\"root\":", "page_id"),
+                                extract_json_field_after(&fake, "\"root\":", "auth_user"),
+                                extract_json_field_after(&fake, "\"root\":", "client_version"),
+                                extract_json_field_after(&fake, "\"root\":", "visitor_data"),
                             )
                         } else {
                             let f = parse_form_kv(&body);
                             (
                                 f.get("cookie").cloned().unwrap_or_default(),
                                 f.get("name").cloned().unwrap_or_default(),
+                                f.get("page_id").cloned().unwrap_or_default(),
+                                f.get("auth_user").cloned().unwrap_or_default(),
+                                f.get("client_version").cloned().unwrap_or_default(),
+                                f.get("visitor_data").cloned().unwrap_or_default(),
                             )
                         };
                         let clean_cookie = sanitize_cookie_header(&cookie_val);
@@ -2088,7 +2350,13 @@ pub fn serve_http_ui_with_shutdown(
                         }
                         let _ = fs::create_dir_all(&user_dir);
                         let _ = fs::write(user_dir.join("yt_google_cookie.txt"), clean_cookie.as_bytes());
-                        let (acct_name, avatar) = fetch_yt_account_profile(&clean_cookie);
+                        let _ = fs::write(user_dir.join("yt_google_page_id.txt"), page_id.trim().as_bytes());
+                        let _ = fs::write(user_dir.join("yt_google_auth_user.txt"), if auth_user.trim().is_empty() { b"0" as &[u8] } else { auth_user.trim().as_bytes() });
+                        let _ = fs::write(user_dir.join("yt_google_client_ver.txt"), client_ver.trim().as_bytes());
+                        let _ = fs::write(user_dir.join("yt_google_visitor.txt"), visitor.trim().as_bytes());
+                        let meta = load_google_yt_meta(&user_dir);
+                        let (acct_name, avatar) = fetch_yt_account_profile_meta(&clean_cookie, &meta);
+                        let verified_live = !acct_name.is_empty();
                         let final_name = if !acct_name.is_empty() {
                             acct_name
                         } else if !hint_name.trim().is_empty() {
@@ -2102,7 +2370,8 @@ pub fn serve_http_ui_with_shutdown(
                             "200 OK",
                             "application/json",
                             &format!(
-                                "{{\"ok\":true,\"connected\":true,\"account_name\":\"{}\",\"avatar\":\"{}\"}}",
+                                "{{\"ok\":true,\"connected\":true,\"verified_live\":{},\"account_name\":\"{}\",\"avatar\":\"{}\"}}",
+                                verified_live,
                                 json_esc(&final_name),
                                 json_esc(&avatar)
                             ),
@@ -2110,18 +2379,36 @@ pub fn serve_http_ui_with_shutdown(
                     } else if (method == "DELETE" && path_only == "/api/yt/google_auth")
                         || (method == "POST" && path_only == "/api/yt/google_logout")
                     {
-                        let _ = fs::remove_file(user_dir.join("yt_google_cookie.txt"));
-                        let _ = fs::remove_file(user_dir.join("yt_google_name.txt"));
+                        for fnm in [
+                            "yt_google_cookie.txt",
+                            "yt_google_name.txt",
+                            "yt_google_page_id.txt",
+                            "yt_google_auth_user.txt",
+                            "yt_google_client_ver.txt",
+                            "yt_google_visitor.txt",
+                        ] {
+                            let _ = fs::remove_file(user_dir.join(fnm));
+                        }
                         write_resp(&mut stream, "200 OK", "application/json", "{\"ok\":true,\"connected\":false}");
                     } else if method == "GET" && path_only == "/api/yt/google_feed" {
                         let qm = parse_form_kv(query_str);
                         let tab = qm.get("tab").map(|s| s.as_str()).unwrap_or("home");
                         let cont = qm.get("continuation").map(|s| s.trim()).unwrap_or("");
+                        let pl_id = qm.get("id").map(|s| s.trim()).unwrap_or("");
                         let browse_id = match tab {
-                            "subs" | "subscriptions" => "FEsubscriptions",
-                            "library" | "playlists" => "FElibrary",
-                            "liked" | "likes" => "VLLL",
-                            _ => "FEwhat_to_watch",
+                            "subs" | "subscriptions" => "FEsubscriptions".to_string(),
+                            "channels" => "FEchannels".to_string(),
+                            "library" | "playlists" => "FElibrary".to_string(),
+                            "history" => "FEhistory".to_string(),
+                            "liked" | "likes" => "VLLL".to_string(),
+                            "playlist" if !pl_id.is_empty() => {
+                                if pl_id.starts_with("VL") || pl_id.starts_with("LL") {
+                                    pl_id.to_string()
+                                } else {
+                                    format!("VL{pl_id}")
+                                }
+                            }
+                            _ => "FEwhat_to_watch".to_string(),
                         };
                         let c = fs::read_to_string(user_dir.join("yt_google_cookie.txt"))
                             .unwrap_or_default();
@@ -2131,11 +2418,27 @@ pub fn serve_http_ui_with_shutdown(
                                 &mut stream,
                                 "200 OK",
                                 "application/json",
-                                &format!("{{\"connected\":false,\"tab\":\"{}\",\"next_token\":\"\",\"items\":[],\"playlists\":[]}}", json_esc(tab)),
+                                &format!("{{\"connected\":false,\"tab\":\"{}\",\"next_token\":\"\",\"items\":[],\"playlists\":[],\"channels\":[]}}", json_esc(tab)),
                             );
                             return;
                         }
-                        let (items, next_tok, raw_resp) = fetch_yt_browse_page(&clean, browse_id, cont);
+                        let meta = load_google_yt_meta(&user_dir);
+                        let (mut items, next_tok, raw_resp) = fetch_yt_browse_page_meta(&clean, &meta, &browse_id, cont);
+                        let mut channels: Vec<String> = Vec::new();
+                        if browse_id == "FEsubscriptions" && cont.is_empty() {
+                            let (_, _, ch_raw) = fetch_yt_browse_page_meta(&clean, &meta, "FEchannels", "");
+                            channels = parse_yt_channel_items(&ch_raw);
+                            if items.is_empty() && !channels.is_empty() {
+                                for ch_name in channels.iter().take(3) {
+                                    let (ch_vids, _) = fetch_yt_feed_page_sp(ch_name, "", false, "CAI%3D");
+                                    for cv in ch_vids.into_iter().take(5) {
+                                        if !items.iter().any(|x| x.id == cv.id) {
+                                            items.push(cv);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         let pls = if browse_id == "FElibrary" {
                             parse_yt_playlist_items(&raw_resp)
                         } else {
@@ -2153,16 +2456,21 @@ pub fn serve_http_ui_with_shutdown(
                                 )
                             })
                             .collect();
+                        let ch_json: Vec<String> = channels
+                            .iter()
+                            .map(|cn| format!("\"{}\"", json_esc(cn)))
+                            .collect();
                         write_resp(
                             &mut stream,
                             "200 OK",
                             "application/json",
                             &format!(
-                                "{{\"connected\":true,\"tab\":\"{}\",\"next_token\":\"{}\",\"items\":[{}],\"playlists\":[{}]}}",
+                                "{{\"connected\":true,\"tab\":\"{}\",\"next_token\":\"{}\",\"items\":[{}],\"playlists\":[{}],\"channels\":[{}]}}",
                                 json_esc(tab),
                                 json_esc(&next_tok),
                                 cards_to_json(&items),
-                                pls_json.join(",")
+                                pls_json.join(","),
+                                ch_json.join(",")
                             ),
                         );
                     } else if method == "GET" && path_only == "/api/yt/stream" {

@@ -434,6 +434,58 @@ fn e2e_kortube_v050_direct_stream_parser() {
         "expected clean JSON envelope from /api/yt/stream: {stream_res}"
     );
 
+    let multi_auth = kortube::server::build_sapisidhash_header_multi(
+        "SAPISID=sap0; __Secure-1PAPISID=sap1p; __Secure-3PAPISID=sap3p; SID=s1",
+    )
+    .expect("expected multi SAPISIDHASH header");
+    assert!(
+        multi_auth.contains("SAPISIDHASH ")
+            && multi_auth.contains("SAPISID1PHASH ")
+            && multi_auth.contains("SAPISID3PHASH "),
+        "expected all 3 SAPISID hashes in header: {multi_auth}"
+    );
+
+    let sub_reg = "username=subuser&password=secret12&display_name=SubUser";
+    let sr = http_req(
+        &addr,
+        &format!(
+            "POST /api/auth/register HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{sub_reg}",
+            sub_reg.len()
+        ),
+    );
+    let tok_sub = extract_json_str(&sr, "token");
+    assert!(!tok_sub.is_empty());
+    let sub_post = "channel=Veritasium&on=1";
+    let _ = http_req(
+        &addr,
+        &format!(
+            "POST /api/subscribe HTTP/1.1\r\nHost: localhost\r\nX-KorTube-Token: {tok_sub}\r\nContent-Length: {}\r\n\r\n{sub_post}",
+            sub_post.len()
+        ),
+    );
+    let me_sub = http_req(
+        &addr,
+        &format!("GET /api/auth/me HTTP/1.1\r\nHost: localhost\r\nX-KorTube-Token: {tok_sub}\r\n\r\n"),
+    );
+    assert!(
+        me_sub.contains("\"has_history\":true"),
+        "subscribed user should unlock personalized Home without stale gate: {me_sub}"
+    );
+    let rec_sub = http_req(
+        &addr,
+        &format!("GET /api/recommendations?mode=home&refresh=1 HTTP/1.1\r\nHost: localhost\r\nX-KorTube-Token: {tok_sub}\r\n\r\n"),
+    );
+    assert!(
+        rec_sub.contains("\"personalized\":true") && rec_sub.contains("\"items\":[{\"id\":"),
+        "subscribed user should get subscription-seeded Home videos: {rec_sub}"
+    );
+
+    let hub_feed = http_req(&addr, "GET /api/yt/feed?q=__fresh_home__&refresh=4 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(
+        hub_feed.contains("\"items\":[{\"id\":"),
+        "expected fresh live hub YouTube items: {hub_feed}"
+    );
+
     let _ = http_req(&addr, "GET /shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n");
     let _ = child.wait();
     let _ = fs::remove_dir_all(&ws);

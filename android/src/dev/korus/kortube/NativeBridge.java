@@ -73,6 +73,36 @@ public final class NativeBridge {
                         os.write(jsonBody.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     }
                 }
+            } else if (referer != null && referer.startsWith("__AUTH_POST_JSON2__\n")) {
+                String rest = referer.substring("__AUTH_POST_JSON2__\n".length());
+                String[] hdrParts = rest.split("\n", 7);
+                if (hdrParts.length == 7) {
+                    String cookie = hdrParts[0];
+                    String auth = hdrParts[1];
+                    String clientVer = hdrParts[2];
+                    String authUser = hdrParts[3];
+                    String pageId = hdrParts[4];
+                    String visitor = hdrParts[5];
+                    String jsonBody = hdrParts[6];
+                    conn.setRequestMethod("POST");
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/json");
+                    conn.setRequestProperty("Origin", "https://www.youtube.com");
+                    conn.setRequestProperty("Referer", "https://www.youtube.com/");
+                    conn.setRequestProperty("X-Origin", "https://www.youtube.com");
+                    conn.setRequestProperty("X-Youtube-Client-Name", "1");
+                    if (!clientVer.isEmpty()) conn.setRequestProperty("X-Youtube-Client-Version", clientVer);
+                    conn.setRequestProperty("X-Goog-AuthUser", authUser.isEmpty() ? "0" : authUser);
+                    if (!pageId.isEmpty()) conn.setRequestProperty("X-Goog-PageId", pageId);
+                    if (!visitor.isEmpty()) conn.setRequestProperty("X-Goog-Visitor-Id", visitor);
+                    if (!cookie.isEmpty()) conn.setRequestProperty("Cookie", cookie);
+                    if (!auth.isEmpty()) conn.setRequestProperty("Authorization", auth);
+                    conn.setRequestProperty("User-Agent",
+                            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+                    try (java.io.OutputStream os = conn.getOutputStream()) {
+                        os.write(jsonBody.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    }
+                }
             } else if (referer != null && referer.startsWith("__AUTH_POST_JSON__\n")) {
                 String rest = referer.substring("__AUTH_POST_JSON__\n".length());
                 int p1 = rest.indexOf('\n');
@@ -85,7 +115,10 @@ public final class NativeBridge {
                     conn.setDoOutput(true);
                     conn.setRequestProperty("Content-Type", "application/json");
                     conn.setRequestProperty("Origin", "https://www.youtube.com");
+                    conn.setRequestProperty("Referer", "https://www.youtube.com/");
                     conn.setRequestProperty("X-Origin", "https://www.youtube.com");
+                    conn.setRequestProperty("X-Youtube-Client-Name", "1");
+                    conn.setRequestProperty("X-Youtube-Client-Version", "2.20261222.00.00");
                     conn.setRequestProperty("X-Goog-AuthUser", "0");
                     if (!cookie.isEmpty()) conn.setRequestProperty("Cookie", cookie);
                     if (!auth.isEmpty()) conn.setRequestProperty("Authorization", auth);

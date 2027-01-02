@@ -621,6 +621,12 @@ public class MainActivity extends Activity {
         retryBtn.setBackgroundColor(Color.parseColor("#24242c"));
         bar.addView(retryBtn);
 
+        Button syncBtn = new Button(this);
+        syncBtn.setText("Sync Now");
+        syncBtn.setTextColor(Color.WHITE);
+        syncBtn.setBackgroundColor(Color.parseColor("#1f5e3b"));
+        bar.addView(syncBtn);
+
         Button closeBtn = new Button(this);
         closeBtn.setText("Cancel");
         closeBtn.setTextColor(Color.WHITE);
@@ -629,7 +635,7 @@ public class MainActivity extends Activity {
         bar.addView(closeBtn);
 
         TextView statusNotice = new TextView(this);
-        statusNotice.setText("Sign in directly with Google. After login, your Subscriptions, Playlists & Home Recommendations sync automatically.");
+        statusNotice.setText("Sign in with Google. Once YouTube loads, your Home feed, Subscriptions, Playlists & History sync automatically (or tap Sync Now).");
         statusNotice.setTextColor(Color.parseColor("#d4d4dc"));
         statusNotice.setBackgroundColor(Color.parseColor("#0c0c10"));
         statusNotice.setTextSize(12f);
@@ -653,11 +659,68 @@ public class MainActivity extends Activity {
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(lwv, true);
 
-        final String startUrl = "https://accounts.google.com/ServiceLogin?service=youtube&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F";
+        final String startUrl = "https://accounts.google.com/ServiceLogin?service=youtube&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2F";
         retryBtn.setOnClickListener(v -> {
             clearTransientLoginWebViewState();
             lwv.loadUrl(startUrl);
         });
+
+        final Runnable attemptCapture = () -> {
+            if (googleAuthDelivered || googleLoginWebView != lwv) return;
+            try {
+                CookieManager cmi = CookieManager.getInstance();
+                cmi.flush();
+                String merged = mergeCookieStrings(
+                        cmi.getCookie("https://www.youtube.com"),
+                        cmi.getCookie("https://m.youtube.com"),
+                        cmi.getCookie("https://music.youtube.com"));
+                if (!hasSapisidSession(merged)) {
+                    statusNotice.setText("Finish Google sign-in on youtube.com first, then tap Sync Now.");
+                    return;
+                }
+                googleAuthDelivered = true;
+                lwv.evaluateJavascript(
+                        "(function(){try{var c=window.ytcfg;"
+                                + "return JSON.stringify({"
+                                + "page_id:(c&&c.get?String(c.get('DELEGATED_SESSION_ID')||''):''),"
+                                + "auth_user:(c&&c.get&&c.get('SESSION_INDEX')!=null?String(c.get('SESSION_INDEX')):'0'),"
+                                + "client_version:(c&&c.get?String(c.get('INNERTUBE_CLIENT_VERSION')||''):''),"
+                                + "visitor_data:(c&&c.get?String(c.get('VISITOR_DATA')||''):'')"
+                                + "});}catch(e){return '{}';}})()",
+                        metaRaw -> {
+                            String pageId = "", authUser = "0", clientVer = "", visitor = "";
+                            try {
+                                String cleaned = metaRaw != null ? metaRaw.trim() : "{}";
+                                if (cleaned.startsWith("\"") && cleaned.endsWith("\"")) {
+                                    cleaned = new JSONObject("{\"s\":" + cleaned + "}").getString("s");
+                                }
+                                JSONObject mj = new JSONObject(cleaned);
+                                pageId = mj.optString("page_id", "");
+                                authUser = mj.optString("auth_user", "0");
+                                clientVer = mj.optString("client_version", "");
+                                visitor = mj.optString("visitor_data", "");
+                            } catch (Throwable ignored) {}
+                            JSONObject outObj = new JSONObject();
+                            try {
+                                outObj.put("cookie", merged);
+                                outObj.put("page_id", pageId);
+                                outObj.put("auth_user", authUser);
+                                outObj.put("client_version", clientVer);
+                                outObj.put("visitor_data", visitor);
+                            } catch (Throwable ignored) {}
+                            final String payload = JSONObject.quote(outObj.toString());
+                            runOnUiThread(() -> {
+                                closeGoogleSignInOverlay();
+                                if (webView != null) {
+                                    webView.evaluateJavascript(
+                                            "window.__ktOnGoogleCookieCaptured && window.__ktOnGoogleCookieCaptured(" + payload + ");",
+                                            null);
+                                }
+                            });
+                        });
+            } catch (Throwable ignored) {}
+        };
+        syncBtn.setOnClickListener(v -> attemptCapture.run());
 
         lwv.setWebViewClient(new WebViewClient() {
             private boolean isTrustedGoogleHost(Uri u) {
@@ -682,39 +745,33 @@ public class MainActivity extends Activity {
                 return true;
             }
 
-            private void inspectCookies(String url) {
-                if (googleAuthDelivered) return;
-                if (url != null) {
-                    Uri u = Uri.parse(url);
-                    if (u.getHost() != null) {
-                        title.setText("Sign in with Google • " + u.getHost());
-                    }
-                    String path = u.getPath() != null ? u.getPath() : "";
-                    if (path.contains("/rejected") || url.contains("disallowed_useragent")) {
-                        statusNotice.setText("Google blocked embedded sign-in on this WebView. Use 'Paste YouTube Cookie' in Sign-In settings or tap Retry.");
+            private boolean isYoutubeFinalHost(Uri u) {
+                if (u == null || u.getHost() == null) return false;
+                String h = u.getHost().toLowerCase(java.util.Locale.ROOT);
+                return "www.youtube.com".equals(h) || "m.youtube.com".equals(h) || "music.youtube.com".equals(h);
+            }
+
+            private void inspectCookies(String url, boolean finished) {
+                if (googleAuthDelivered || url == null) return;
+                Uri u = Uri.parse(url);
+                if (u.getHost() != null) {
+                    title.setText("Sign in with Google • " + u.getHost());
+                }
+                String path = u.getPath() != null ? u.getPath() : "";
+                if (path.contains("/rejected") || url.contains("disallowed_useragent")) {
+                    statusNotice.setText("Google blocked embedded sign-in on this WebView. Use 'Paste YouTube Cookie' in Sign-In settings or tap Retry.");
+                    return;
+                }
+                if (isYoutubeFinalHost(u) && finished) {
+                    String merged = mergeCookieStrings(
+                            CookieManager.getInstance().getCookie("https://www.youtube.com"),
+                            CookieManager.getInstance().getCookie("https://m.youtube.com"),
+                            CookieManager.getInstance().getCookie("https://music.youtube.com"));
+                    if (hasSapisidSession(merged)) {
+                        statusNotice.setText("Google session detected! Syncing your YouTube Home, Subscriptions & Playlists...");
+                        lwv.postDelayed(attemptCapture, 750);
                     }
                 }
-                try {
-                    String cMusic = CookieManager.getInstance().getCookie("https://music.youtube.com");
-                    String cWww = CookieManager.getInstance().getCookie("https://www.youtube.com");
-                    String cMob = CookieManager.getInstance().getCookie("https://m.youtube.com");
-                    String picked = hasSapisidSession(cMusic) ? cMusic
-                            : (hasSapisidSession(cWww) ? cWww
-                            : (hasSapisidSession(cMob) ? cMob : null));
-                    if (picked != null) {
-                        googleAuthDelivered = true;
-                        try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
-                        final String quoted = JSONObject.quote(picked);
-                        runOnUiThread(() -> {
-                            closeGoogleSignInOverlay();
-                            if (webView != null) {
-                                webView.evaluateJavascript(
-                                        "window.__ktOnGoogleCookieCaptured && window.__ktOnGoogleCookieCaptured(" + quoted + ");",
-                                        null);
-                            }
-                        });
-                    }
-                } catch (Throwable ignored) {}
             }
 
             @Override
@@ -747,13 +804,13 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                inspectCookies(url);
+                inspectCookies(url, true);
             }
 
             @Override
             public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
                 super.doUpdateVisitedHistory(view, url, isReload);
-                inspectCookies(url);
+                inspectCookies(url, false);
             }
         });
 
@@ -773,10 +830,32 @@ public class MainActivity extends Activity {
         lwv.loadUrl(startUrl);
     }
 
+    private static String mergeCookieStrings(String... cookieHeaders) {
+        java.util.LinkedHashMap<String, String> map = new java.util.LinkedHashMap<>();
+        for (String h : cookieHeaders) {
+            if (h == null || h.trim().isEmpty()) continue;
+            for (String part : h.split(";")) {
+                String p = part.trim();
+                int eq = p.indexOf('=');
+                if (eq > 0) {
+                    String k = p.substring(0, eq).trim();
+                    String v = p.substring(eq + 1).trim();
+                    if (!k.isEmpty() && !v.isEmpty()) map.put(k, v);
+                }
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, String> e : map.entrySet()) {
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        return sb.toString();
+    }
+
     private static boolean hasSapisidSession(String c) {
         if (c == null || c.isEmpty()) return false;
         boolean hasSap = c.contains("SAPISID=") || c.contains("__Secure-3PAPISID=") || c.contains("__Secure-1PAPISID=");
-        boolean hasSid = c.contains("SID=") || c.contains("__Secure-3PSID=");
+        boolean hasSid = c.contains("SID=") || c.contains("__Secure-3PSID=") || c.contains("__Secure-1PSID=") || c.contains("LOGIN_INFO=");
         return hasSap && hasSid;
     }
 

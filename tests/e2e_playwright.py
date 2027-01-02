@@ -267,23 +267,26 @@ def test_web_desktop(repo_dir: str, sample_mp4_src: str) -> None:
             assert page.evaluate("window.__ktHandleBack()") is True
             print("[WEB 8] Settings modal & live /api/verify WAL audit verified")
 
-            # 9. Open Cinema direct Archive MP4
-            page.wait_for_selector("#grid-archive .v-card", timeout=20000)
-            page.locator("#grid-archive .v-card").first.click()
-            page.wait_for_selector("#view-watch", state="visible", timeout=8000)
-            page.wait_for_function(
-                "() => { const v = document.querySelector('#html5-vid'); return v && v.style.display !== 'none' && (v.src || '').includes('archive.org'); }",
-                timeout=20000,
-            )
-            print("[WEB 9] Open Cinema Archive direct <video> MP4 verified")
-
-            # 10. Local MP4 scan + HTTP 206 partial HTML5 <video> playback
+            # 9. Verify Home is 100% Pure YouTube (no Open Cinema / Archive / Local / Continue shelves) + Direct stream API
+            assert page.locator("#shelf-archive").count() == 0, "#shelf-archive must not appear on Home"
+            assert page.locator("#shelf-local").count() == 0, "#shelf-local must not appear on Home"
+            assert page.locator("#shelf-continue").count() == 0, "#shelf-continue must not appear on Home"
             page.evaluate("window.__ktHandleBack()")
             page.wait_for_selector("#view-home", state="visible", timeout=5000)
-            page.fill("#scan-dir", vids_dir)
-            page.click("#btn-scan")
-            page.wait_for_selector("#shelf-local", state="visible", timeout=10000)
-            page.locator("#grid-local .v-card").first.click()
+            page.wait_for_selector("#grid-home .v-card", timeout=20000)
+            st_check = json.loads(urllib.request.urlopen(f"{base_url}/api/yt/stream?v=dQw4w9WgXcQ", timeout=10).read().decode())
+            assert "ok" in st_check, f"Unexpected /api/yt/stream envelope: {st_check}"
+            print("[WEB 9] Pure YouTube Home (no Open Cinema/local clutter) & /api/yt/stream verified")
+
+            # 10. Local MP4 scan inside Library + HTTP 206 partial HTML5 <video> playback
+            page.click("#nv-lib")
+            page.wait_for_selector("#view-lib", state="visible", timeout=5000)
+            page.click('[data-libtab="local"]')
+            page.fill("#lib-scan-in", vids_dir)
+            page.click("#btn-lib-scan")
+            page.wait_for_function("() => Number(document.querySelector('#cnt-local').textContent) >= 1", timeout=10000)
+            page.wait_for_selector("#grid-lib .v-card", timeout=10000)
+            page.locator("#grid-lib .v-card").first.click()
             page.wait_for_function(
                 "() => { const v = document.querySelector('#html5-vid'); return v && v.style.display !== 'none' && (v.src || '').includes('/api/stream'); }",
                 timeout=10000,
@@ -293,7 +296,7 @@ def test_web_desktop(repo_dir: str, sample_mp4_src: str) -> None:
                 "() => { const v = document.querySelector('#html5-vid'); return {ready: v.readyState, dur: v.duration || 0}; }"
             )
             assert h5["ready"] >= 2 and len(range_206_seen) >= 1, f"Bad local playback: {h5}, 206={range_206_seen}"
-            print(f"[WEB 10] Local MP4 HTTP 206 streaming verified (readyState={h5['ready']}, dur={h5['dur']:.2f}s)")
+            print(f"[WEB 10] Library Local MP4 HTTP 206 streaming verified (readyState={h5['ready']}, dur={h5['dur']:.2f}s)")
 
             # 11. /api/ui_state persistence after localStorage.clear()
             page.wait_for_timeout(600)
@@ -643,11 +646,11 @@ def test_apk_mobile_live(repo_dir: str, sample_mp4_src: str) -> None:
         ["/opt/android-sdk/build-tools/35.0.0/aapt2", "dump", "badging", apk_path], text=True
     )
     assert "package: name='dev.korus.kortube'" in badging
-    assert "versionCode='5'" in badging and "versionName='0.5.0'" in badging, f"Expected v0.5.0 in badging:\n{badging}"
+    assert "versionCode='6'" in badging and "versionName='0.5.1'" in badging, f"Expected v0.5.1 in badging:\n{badging}"
     assert "launchable-activity: name='dev.korus.kortube.MainActivity'" in badging, f"Missing launchable-activity in badging:\n{badging}"
     assert "leanback-launchable-activity: name='dev.korus.kortube.MainActivity'" in badging, f"Missing TV Leanback launcher in badging:\n{badging}"
     assert "android.permission.READ_MEDIA_VIDEO" in badging
-    print("[APK 1] APK v0.5.0 multi-ABI Korus+Rust .so libs, NativePlayerView, keep-screen-on, notch cutout, native pinch & Google Sign-In verified")
+    print("[APK 1] APK v0.5.1 multi-ABI Korus+Rust .so libs, NativePlayerView, keep-screen-on, notch cutout, native pinch & Google Sign-In verified")
 
     classes_dir = os.path.join(repo_dir, "android", "build", "classes")
     jtmp = tempfile.mkdtemp(prefix="kt-apk-live-")
@@ -743,8 +746,8 @@ public class ApkLiveHarness {
                 page.click("#btn-search")
                 page.wait_for_selector("#search-filters", state="visible", timeout=15000)
                 page.wait_for_selector("#grid-home .v-card", timeout=20000)
-                for hs in ["#shelf-continue", "#shelf-shorts", "#shelf-archive", "#shelf-local"]:
-                    assert not page.is_visible(hs), f"Mobile search should hide {hs}"
+                assert page.locator("#shelf-shorts").count() == 0 or not page.is_visible("#shelf-shorts"), "Mobile search should hide #shelf-shorts"
+                assert page.locator("#shelf-archive").count() == 0 and page.locator("#shelf-local").count() == 0
                 page.click("#btn-exit-search")
                 page.wait_for_function("() => document.querySelector('#home-feed-hdr').textContent.startsWith('Recommended')", timeout=15000)
                 print("[APK 2b] Mobile full-width Search UI & clean search results verified")
@@ -835,7 +838,10 @@ public class ApkLiveHarness {
                 browser = pw.chromium.launch(headless=True, args=["--no-sandbox"])
                 page = browser.new_page(viewport={"width": 390, "height": 844})
                 page.goto(f"http://localhost:{port2}", wait_until="domcontentloaded", timeout=20000)
-                page.wait_for_selector("#shelf-continue", state="visible", timeout=10000)
+                page.wait_for_selector("#grid-home .v-card", state="visible", timeout=20000)
+                assert page.locator("#shelf-archive").count() == 0 and page.locator("#shelf-local").count() == 0
+                page.click("#mb-lib")
+                page.wait_for_function("() => Number(document.querySelector('#cnt-hist').textContent) >= 1", timeout=10000)
                 # Verify 6" phone width (360x780) & Android TV (?tv=1 at 1920x1080) on extracted APK UI
                 page.set_viewport_size({"width": 360, "height": 780})
                 assert page.evaluate("() => document.documentElement.scrollWidth <= document.documentElement.clientWidth")

@@ -1560,7 +1560,6 @@ body.kt-fullscreen .kt-fs-controls{display:flex}
           <button type="button" class="chip" data-cat="gaming gameplay walkthrough 4k">Gaming</button>
           <button type="button" class="chip" data-cat="space science documentary 4k">Science</button>
           <button type="button" class="chip" data-cat="lofi hip hop live stream music">Music &amp; Live</button>
-          <button type="button" class="chip" data-cat="__archive__">Open Cinema (MP4)</button>
         </div>
 
         <div id="search-filters" class="filter-strip" style="display:none">
@@ -1569,7 +1568,6 @@ body.kt-fullscreen .kt-fs-controls{display:flex}
             <button type="button" class="chip active" data-sfilt="all">All Results</button>
             <button type="button" class="chip" data-sfilt="long">Full Videos</button>
             <button type="button" class="chip" data-sfilt="short">Shorts</button>
-            <button type="button" class="chip" data-sfilt="archive">Direct MP4</button>
           </div>
           <div class="row" style="gap:6px">
             <span class="mut-xs" style="font-weight:700">Sort:</span>
@@ -1588,14 +1586,6 @@ body.kt-fullscreen .kt-fs-controls{display:flex}
           </div>
           <div class="mut-xs" id="pers-sub">Watch or search any video to tailor Telugu comedy, video songs, or audio track recommendations.</div>
           <div class="chip-bar" id="pers-chips" style="padding-bottom:0"></div>
-        </div>
-
-        <div class="shelf" id="shelf-continue" style="display:none">
-          <div class="shelf-head">
-            <span class="shelf-title">Continue Watching</span>
-            <button type="button" class="pill-btn sm" id="btn-clear-hist">Full History</button>
-          </div>
-          <div id="grid-continue" class="yt-grid"></div>
         </div>
 
         <div class="shelf">
@@ -1618,21 +1608,6 @@ body.kt-fullscreen .kt-fs-controls{display:flex}
             <button type="button" class="pill-btn sm" id="btn-open-shorts">Watch Shorts</button>
           </div>
           <div id="grid-shorts-strip" class="shorts-row"></div>
-        </div>
-
-        <div class="shelf" id="shelf-archive">
-          <div class="shelf-head">
-            <span class="shelf-title">Open Cinema (Direct MP4 &amp; Offline-Ready)</span>
-          </div>
-          <div id="grid-archive" class="yt-grid"></div>
-        </div>
-
-        <div class="shelf" id="shelf-local" style="display:none">
-          <div class="shelf-head">
-            <span class="shelf-title">On Your Device</span>
-            <span class="mut-xs" id="local-vid-cnt"></span>
-          </div>
-          <div id="grid-local" class="yt-grid"></div>
         </div>
       </div>
 
@@ -2600,8 +2575,8 @@ q('brand-home').addEventListener('click',goHomeFeed);
 q('mob-brand-home').addEventListener('click',goHomeFeed);
 q('btn-watch-back').addEventListener('click',function(){setView(prevView==='watch'?'home':prevView);});
 q('btn-ch-back').addEventListener('click',function(){setView(prevView==='channel'?'home':prevView);});
-q('btn-clear-hist').addEventListener('click',function(){libTab='history';setView('lib');});
-q('btn-open-shorts').addEventListener('click',function(){setView('shorts');});
+if(q('btn-clear-hist'))q('btn-clear-hist').addEventListener('click',function(){libTab='history';setView('lib');});
+if(q('btn-open-shorts'))q('btn-open-shorts').addEventListener('click',function(){setView('shorts');});
 q('btn-mob-search').addEventListener('click',openMobileSearch);
 q('btn-search-back').addEventListener('click',closeMobileSearch);
 
@@ -4324,8 +4299,8 @@ function renderSubsView(){
   if(q('btn-subs-google')){
     q('btn-subs-google').textContent=googleAuth.connected?('Google: '+(googleAuth.account_name||'Linked')):'Sync Google Account';
   }
-  if(googleAuth.connected){
-    q('subs-cnt').textContent=(subs.length+' local · Google Synced');
+  function paintSubChips(extraChans){
+    bar.replaceChildren();
     var gb=el('button','chip active','YouTube Subscriptions Feed');
     gb.addEventListener('click',function(){
       Array.prototype.forEach.call(bar.children,function(x){x.classList.remove('active');});
@@ -4336,7 +4311,12 @@ function renderSubsView(){
       });
     });
     bar.appendChild(gb);
-    subs.forEach(function(ch){
+    var merged=[];
+    [].concat(extraChans||[],subs).forEach(function(ch){
+      var c=String(ch||'').trim();
+      if(c&&!merged.some(function(m){return m.toLowerCase()===c.toLowerCase();}))merged.push(c);
+    });
+    merged.forEach(function(ch){
       var b=el('button','chip',ch);
       b.addEventListener('click',function(){
         Array.prototype.forEach.call(bar.children,function(x){x.classList.remove('active');});
@@ -4348,16 +4328,25 @@ function renderSubsView(){
       });
       bar.appendChild(b);
     });
+    if(q('subs-cnt'))q('subs-cnt').textContent=(merged.length+' channels · Google Synced');
+  }
+  if(googleAuth.connected){
+    paintSubChips(googleAuth.subs);
     renderSkeletonGrid('grid-subs',6);
     apiFetch('/api/yt/google_feed?tab=subs').then(function(r){return r.json();}).then(function(d){
+      if(d&&Array.isArray(d.channels)&&d.channels.length){
+        googleAuth.subs=d.channels;
+        paintSubChips(d.channels);
+      }
       var items=(d&&d.items)||[];
       if(items.length){renderGrid('grid-subs',items,'');return;}
-      if(subs.length){
-        apiFetch('/api/yt/feed?q='+encodeURIComponent(subs[0])).then(function(r2){return r2.json();}).then(function(d2){
+      var fallbackCh=(googleAuth.subs&&googleAuth.subs[0])||subs[0];
+      if(fallbackCh){
+        apiFetch('/api/yt/feed?q='+encodeURIComponent(fallbackCh)).then(function(r2){return r2.json();}).then(function(d2){
           renderGrid('grid-subs',(d2&&d2.items)||[],'No subscription videos yet.');
         });
       }else{
-        renderGrid('grid-subs',[],'No YouTube subscription videos found on this account.');
+        renderGrid('grid-subs',[],'No YouTube subscription videos found. Tap "Sync Google Account" -> Sync Now on youtube.com if your session expired.');
       }
     }).catch(function(){renderGrid('grid-subs',[],'Unable to load YouTube subscriptions.');});
     return;
@@ -4400,6 +4389,14 @@ function getCurrentLibraryList(){
   return {hist:hist,wl:wlVids,liked:lkVids,playlists:plVids,'dl-video':dlVideo,'dl-audio':dlAudio,local:locVids};
 }
 
+function mergeUniqueCards(a,b){
+  var out=[],seen={};
+  [].concat(a||[],b||[]).forEach(function(it){
+    if(it&&it.id&&!seen[String(it.id)]){seen[String(it.id)]=true;out.push(it);}
+  });
+  return out;
+}
+
 function renderLibraryView(){
   var lists=getCurrentLibraryList();
   q('cnt-hist').textContent=String(lists.hist.length);
@@ -4410,6 +4407,9 @@ function renderLibraryView(){
   var plBar=q('lib-playlists-bar');
   plBar.style.display=(libTab==='playlists')?'flex':'none';
   if(libTab==='playlists'){
+    if(googleAuth.connected&&(!activePlaylistName||(activePlaylistName==='Watch Later'&&!lists.wl.length))){
+      activePlaylistName='__yt_lib__';
+    }
     plBar.replaceChildren();
     (stData.playlists||[]).forEach(function(pl){
       var b=el('button','chip'+(pl.name===activePlaylistName?' active':''),pl.name+' ('+(pl.video_ids||[]).length+')');
@@ -4423,17 +4423,39 @@ function renderLibraryView(){
         renderLibraryView();
       });
       plBar.appendChild(gb);
+      (googleAuth.playlists||[]).forEach(function(yp){
+        var pid='__yt_pl_'+yp.id;
+        var pb=el('button','chip'+(activePlaylistName===pid?' active':''),yp.title+(yp.count?' ('+yp.count+')':''));
+        pb.addEventListener('click',function(){
+          activePlaylistName=pid;
+          renderLibraryView();
+        });
+        plBar.appendChild(pb);
+      });
     }
   }
 
-  if(libTab==='history')renderGrid('grid-lib',lists.hist,'No watch history yet.');
+  if(libTab==='history'){
+    if(googleAuth.connected){
+      renderSkeletonGrid('grid-lib',4);
+      apiFetch('/api/yt/google_feed?tab=history').then(function(r){return r.json();}).then(function(d){
+        var merged=mergeUniqueCards(lists.hist,(d&&d.items)||[]);
+        q('cnt-hist').textContent=String(merged.length);
+        renderGrid('grid-lib',merged,'No watch history yet.');
+      }).catch(function(){renderGrid('grid-lib',lists.hist,'No watch history yet.');});
+      return;
+    }
+    renderGrid('grid-lib',lists.hist,'No watch history yet.');
+  }
   else if(libTab==='wl')renderGrid('grid-lib',lists.wl,'Watch Later is empty.');
   else if(libTab==='liked'){
-    if(googleAuth.connected&&!lists.liked.length){
+    if(googleAuth.connected){
       renderSkeletonGrid('grid-lib',4);
       apiFetch('/api/yt/google_feed?tab=liked').then(function(r){return r.json();}).then(function(d){
-        renderGrid('grid-lib',(d&&d.items)||[],'No liked videos yet.');
-      });
+        var merged=mergeUniqueCards(lists.liked,(d&&d.items)||[]);
+        q('cnt-liked').textContent=String(merged.length);
+        renderGrid('grid-lib',merged,'No liked videos yet.');
+      }).catch(function(){renderGrid('grid-lib',lists.liked,'No liked videos yet.');});
       return;
     }
     renderGrid('grid-lib',lists.liked,'No liked videos yet.');
@@ -4441,9 +4463,22 @@ function renderLibraryView(){
     if(googleAuth.connected&&activePlaylistName==='__yt_lib__'){
       renderSkeletonGrid('grid-lib',4);
       apiFetch('/api/yt/google_feed?tab=library').then(function(r){return r.json();}).then(function(d){
+        if(d&&Array.isArray(d.playlists)&&d.playlists.length&&(!googleAuth.playlists||googleAuth.playlists.length!==d.playlists.length)){
+          googleAuth.playlists=d.playlists;
+          renderLibraryView();
+          return;
+        }
         var ytItems=(d&&d.items)||[];
         renderGrid('grid-lib',ytItems,'No synced YouTube playlist videos found.');
       });
+      return;
+    }
+    if(googleAuth.connected&&String(activePlaylistName).indexOf('__yt_pl_')===0){
+      var pid=String(activePlaylistName).slice(8);
+      renderSkeletonGrid('grid-lib',4);
+      apiFetch('/api/yt/google_feed?tab=playlist&id='+encodeURIComponent(pid)).then(function(r){return r.json();}).then(function(d){
+        renderGrid('grid-lib',(d&&d.items)||[],'This YouTube playlist is empty.');
+      }).catch(function(){renderGrid('grid-lib',[],'Unable to load YouTube playlist.');});
       return;
     }
     renderGrid('grid-lib',lists.playlists,'Playlist "'+activePlaylistName+'" is empty.');
@@ -4475,10 +4510,7 @@ q('btn-lib-playall').addEventListener('click',function(){
 
 function syncHomeShelvesVisibility(){
   var showAllShelves=(!isSearchMode&&activeHomeCat==='all');
-  q('shelf-local').style.display=(showAllShelves&&(stData.videos||[]).length)?'flex':'none';
-  q('shelf-continue').style.display=(showAllShelves&&(stData.history||[]).length)?'flex':'none';
-  q('shelf-shorts').style.display=showAllShelves?'flex':'none';
-  q('shelf-archive').style.display=showAllShelves?'flex':'none';
+  if(q('shelf-shorts'))q('shelf-shorts').style.display=showAllShelves?'flex':'none';
 }
 
 function loadBackendState(){
@@ -4504,19 +4536,12 @@ function loadBackendState(){
       });
       sp.appendChild(b);
     });
-    var locVids=(stData.videos||[]).map(mapLocalVideo);
-    q('local-vid-cnt').textContent=locVids.length+' file(s)';
-    if(locVids.length)renderGrid('grid-local',locVids,'');
-
-    var cont=(stData.history||[]).slice(0,4).map(function(h){
-      return {id:h.id,title:h.title,channel:h.channel,thumb:h.thumb,dur:h.dur,kind:h.kind,views:'Continue watching',published:''};
-    });
-    if(cont.length)renderGrid('grid-continue',cont,'');
     syncHomeShelvesVisibility();
 
     if(curWatch){syncWatchActions();renderCommentsFor(String(curWatch.id));}
     if(curView==='shorts')syncShortButtons();
     if(curView==='lib')renderLibraryView();
+    if(curView==='subs')renderSubsView();
     if(q('modal-playlist').classList.contains('open'))renderPlaylistModalList();
   }).catch(function(){});
 }
@@ -4587,13 +4612,24 @@ function refreshGoogleAuthStatus(){
   }).catch(function(){return googleAuth;});
 }
 
-function submitGoogleCookieString(cookieStr){
-  var c=String(cookieStr||'').trim();
+function submitGoogleCookieString(cookieOrPayload){
+  var payload={cookie:''};
+  if(cookieOrPayload&&typeof cookieOrPayload==='object'){
+    payload=cookieOrPayload;
+  }else{
+    var rawStr=String(cookieOrPayload||'').trim();
+    if(rawStr.charAt(0)==='{'){
+      try{payload=JSON.parse(rawStr);}catch(e){payload={cookie:rawStr};}
+    }else{
+      payload={cookie:rawStr};
+    }
+  }
+  var c=String((payload&&payload.cookie)||'').trim();
   if(!c){showToast('Paste a YouTube cookie string first');return Promise.resolve(false);}
   return apiFetch('/api/yt/google_auth',{
     method:'POST',
     headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({cookie:c})
+    body:JSON.stringify(payload)
   }).then(function(r){return r.json();}).then(function(d){
     if(!d||!d.ok){
       showToast((d&&d.error)||'Could not verify YouTube SAPISID cookie');
@@ -4601,10 +4637,15 @@ function submitGoogleCookieString(cookieStr){
     }
     googleAuth.connected=true;
     googleAuth.account_name=d.account_name||'Google YouTube Account';
+    googleAuth.subs=[];
+    googleAuth.playlists=[];
     if(q('google-cookie-panel'))q('google-cookie-panel').style.display='none';
     if(q('google-cookie-in'))q('google-cookie-in').value='';
     if(q('modal-auth'))q('modal-auth').classList.remove('open');
     renderGoogleAuthUi();
+    feedCache={};
+    rawHomeVideos=[];
+    homeNextToken='';
     homeRefreshTick++;
     loadPersonalizedHome({refresh:true});
     if(curView==='subs')renderSubsView();
@@ -4647,8 +4688,13 @@ if(q('btn-google-logout'))q('btn-google-logout').addEventListener('click',functi
     try{if(window.KtAndroid&&window.KtAndroid.signOutGoogle)window.KtAndroid.signOutGoogle();}catch(e){}
     googleAuth.connected=false;
     googleAuth.account_name='';
+    googleAuth.subs=[];
+    googleAuth.playlists=[];
     renderAuthUi();
     renderGoogleAuthUi();
+    feedCache={};
+    rawHomeVideos=[];
+    homeNextToken='';
     homeRefreshTick++;
     loadPersonalizedHome({refresh:true});
     if(curView==='subs')renderSubsView();
@@ -4768,7 +4814,9 @@ function loadPersonalizedHome(opts){
     }
     if(d&&d.personalized&&Array.isArray(d.items)&&d.items.length){
       var tag=[titleCase(d.lang),titleCase(d.genre)].filter(Boolean).join(' · ');
-      q('home-feed-hdr').textContent=tag?('Recommended · '+tag):'Recommended Videos';
+      q('home-feed-hdr').textContent=(d.source==='google_youtube')
+        ?('Recommended · YouTube ('+(googleAuth.account_name||'Synced')+')')
+        :(tag?('Recommended · '+tag):'Recommended Videos');
       homeFeedMode='recs';
       homeFeedQuery=d.query||'';
       homeNextToken=d.next_token||'';
@@ -4789,15 +4837,6 @@ function loadFeed(queryTerm,hdrLabel,opts){
   q('search-filters').style.display=isSearchMode?'flex':'none';
   syncHomeShelvesVisibility();
   renderPersonalizedBanner();
-  if(queryTerm==='__archive__'){
-    setView('home');
-    q('home-feed-hdr').textContent='Open Cinema (Direct MP4)';
-    homeNextToken='';
-    rawHomeVideos=archiveVideos.slice();
-    applyFeedFilters();
-    syncHomeLoadSentinel();
-    return;
-  }
   q('home-feed-hdr').textContent=hdrLabel||'Recommended Videos';
   renderSkeletonGrid('grid-home',12);
   homeFeedMode='feed';
@@ -4816,8 +4855,8 @@ function loadFeed(queryTerm,hdrLabel,opts){
 }
 
 function loadMoreHomeFeed(){
-  if(homeLoadingMore||curView!=='home'||searchFilter==='archive')return;
-  if(authState.signed_in&&!(authState.taste&&authState.taste.has_history))return;
+  if(homeLoadingMore||curView!=='home')return;
+  if(!googleAuth.connected&&authState.signed_in&&!(authState.taste&&authState.taste.has_history))return;
   homeLoadingMore=true;
   syncHomeLoadSentinel();
   var u='';
@@ -4893,13 +4932,6 @@ function loadShortsFeed(){
   }).catch(function(){});
 }
 
-function loadArchiveVideos(){
-  apiFetch('/api/archive/videos?q=blender+animation+open+movie').then(function(r){return r.json();}).then(function(d){
-    archiveVideos=((d&&d.response&&d.response.docs)||[]).map(mapArchiveDoc);
-    renderGrid('grid-archive',archiveVideos,'Connect online for Open Cinema MP4s.');
-  }).catch(function(){});
-}
-
 Array.prototype.forEach.call(document.querySelectorAll('#cat-strip .chip'),function(b){
   b.addEventListener('click',function(){
     Array.prototype.forEach.call(document.querySelectorAll('#cat-strip .chip'),function(x){x.classList.remove('active');});
@@ -4954,6 +4986,8 @@ function submitAuthForm(){
     q('auth-pass').value='';
     feedCache={};
     rawHomeVideos=[];
+    homeNextToken='';
+    homeRefreshTick++;
     isSearchMode=false;
     activeHomeCat='all';
     Array.prototype.forEach.call(document.querySelectorAll('#cat-strip .chip'),function(x){x.classList.toggle('active',x.textContent==='All');});
@@ -5260,7 +5294,6 @@ refreshAuthMe(true).then(function(){
   loadBackendState();
 });
 loadShortsFeed();
-loadArchiveVideos();
 })();
 </script>
 </body>
