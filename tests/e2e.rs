@@ -348,3 +348,65 @@ fn e2e_kortube_innertube_infinite_feed_and_refresh() {
     let _ = child.wait();
     let _ = fs::remove_dir_all(&ws);
 }
+
+#[test]
+fn e2e_kortube_v040_google_sapisidhash_and_fresh_auto() {
+    let cookie = "SID=a; __Secure-3PAPISID=other; SAPISID=abc/def; HSID=b";
+    let sap = kortube::server::extract_sapisid(cookie).expect("expected SAPISID extraction");
+    assert_eq!(sap, "abc/def", "SAPISID must take priority over __Secure-3PAPISID");
+    let proof = kortube::server::build_sapisidhash_header_at(&sap, 1_700_000_000, "https://music.youtube.com");
+    assert_eq!(
+        proof,
+        "SAPISIDHASH 1700000000_523b01f033dd8ed738175261f406736fe239c73d"
+    );
+    assert!(kortube::server::extract_sapisid("SID=a; HSID=b").is_none());
+
+    let ws = tmp_dir("v040_ws");
+    let bin = env!("CARGO_BIN_EXE_kortube");
+    let (mut child, addr) = spawn_kortube_ui(bin, &ws);
+
+    let st0 = http_req(&addr, "GET /api/yt/google_status HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(st0.contains("\"connected\":false"), "expected initially disconnected: {st0}");
+
+    let bad_body = "{\"cookie\":\"SID=only; HSID=abc\"}";
+    let bad_resp = http_req(
+        &addr,
+        &format!(
+            "POST /api/yt/google_auth HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{bad_body}",
+            bad_body.len()
+        ),
+    );
+    assert!(bad_resp.contains("400 Bad Request"), "expected 400 without SAPISID: {bad_resp}");
+
+    let good_body = "{\"cookie\":\"SID=test_sid; SAPISID=test_sap123; HSID=h1\",\"name\":\"Tester Google\"}";
+    let good_resp = http_req(
+        &addr,
+        &format!(
+            "POST /api/yt/google_auth HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{good_body}",
+            good_body.len()
+        ),
+    );
+    assert!(
+        good_resp.contains("200 OK") && good_resp.contains("\"connected\":true"),
+        "expected Google auth save to succeed: {good_resp}"
+    );
+
+    let st1 = http_req(&addr, "GET /api/yt/google_status HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(
+        st1.contains("\"connected\":true") && st1.contains("\"has_sapisid\":true"),
+        "expected connected status after save: {st1}"
+    );
+
+    let del_resp = http_req(&addr, "DELETE /api/yt/google_auth HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(del_resp.contains("\"connected\":false"), "expected clean disconnect: {del_resp}");
+
+    let st2 = http_req(&addr, "GET /api/yt/google_status HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(st2.contains("\"connected\":false"), "expected disconnected status after delete: {st2}");
+
+    let auto_feed = http_req(&addr, "GET /api/yt/feed?q=__fresh_home__&refresh=auto HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(auto_feed.contains("\"items\":[{\"id\":"), "expected live items on refresh=auto: {auto_feed}");
+
+    let _ = http_req(&addr, "GET /shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&ws);
+}

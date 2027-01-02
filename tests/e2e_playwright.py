@@ -532,6 +532,42 @@ def test_web_desktop(repo_dir: str, sample_mp4_src: str) -> None:
             )
             print(f"[WEB 16] Unlimited Scroll ({c0} -> {c1} -> {c2} unique cards) & Fresh Refresh Rotation verified")
 
+            # 17. Real Google/YouTube Session UI, Pull-to-Refresh Pill, Fullscreen Pinch Zoom & Touch Lock Gestures
+            has_ptr = page.evaluate("() => Boolean(document.getElementById('ptr-pill') && typeof window.__ktRefreshHomeFeed === 'function')")
+            assert has_ptr, "Expected Pull-to-Refresh pill and __ktRefreshHomeFeed helper"
+            page.click("#btn-auth")
+            page.wait_for_selector("#modal-auth.open", timeout=5000)
+            assert page.is_visible("#btn-google-signin"), "Expected Sign in with Google button inside auth modal"
+            page.click("#btn-google-cookie-toggle")
+            page.fill("#google-cookie-in", "SID=demo_sid; SAPISID=demo_sap_12345; HSID=demo_hsid")
+            page.click("#btn-google-cookie-save")
+            page.wait_for_function("() => document.querySelector('#btn-subs-google').textContent.includes('Google:')", timeout=8000)
+            page.click("#btn-auth")
+            page.wait_for_selector("#btn-google-logout", state="visible", timeout=5000)
+            page.click("#btn-google-logout")
+            page.wait_for_function("() => document.querySelector('#google-sync-status').textContent.includes('Not connected')", timeout=8000)
+            page.keyboard.press("Escape")
+
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.wait_for_selector("#grid-home .v-card", state="visible", timeout=20000)
+            page.locator("#grid-home .v-card").first.click()
+            page.wait_for_selector("#view-watch", state="visible", timeout=8000)
+            page.evaluate("() => { window.__ktOnPinch(1.0, 'start'); window.__ktOnPinch(1.25, 'move'); window.__ktOnPinch(1.25, 'end'); }")
+            page.wait_for_function("() => document.body.classList.contains('kt-fullscreen')", timeout=5000)
+            page.evaluate("() => { window.__ktOnPinch(1.0, 'start'); window.__ktOnPinch(1.28, 'move'); window.__ktOnPinch(1.28, 'end'); }")
+            page.wait_for_function("() => document.body.classList.contains('kt-zoom-fill')", timeout=5000)
+            page.click("#btn-fs-lock")
+            assert page.evaluate("() => document.getElementById('kt-lock-shield').classList.contains('active')"), "Expected touch lock shield active"
+            page.click("#btn-fs-unlock")
+            assert not page.evaluate("() => document.getElementById('kt-lock-shield').classList.contains('active')")
+            page.evaluate("() => { window.__ktOnPinch(1.0, 'start'); window.__ktOnPinch(0.75, 'move'); window.__ktOnPinch(0.75, 'end'); }")
+            page.wait_for_function("() => !document.body.classList.contains('kt-zoom-fill')", timeout=5000)
+            page.evaluate("() => { window.__ktOnPinch(1.0, 'start'); window.__ktOnPinch(0.75, 'move'); window.__ktOnPinch(0.75, 'end'); }")
+            page.wait_for_function("() => !document.body.classList.contains('kt-fullscreen')", timeout=5000)
+            page.evaluate("() => window.__ktHandleBack()")
+            page.wait_for_selector("#view-home", state="visible", timeout=5000)
+            print("[WEB 17] Google Session Sync, Pull-to-Refresh, Two-Finger Pinch Fullscreen/Zoom-to-Fill & Touch Lock verified")
+
             assert not page_errors, f"Web UI page errors: {page_errors}"
             assert not local_http_errors, f"Web UI local HTTP errors: {local_http_errors}"
             browser.close()
@@ -573,19 +609,35 @@ def test_apk_mobile_live(repo_dir: str, sample_mp4_src: str) -> None:
             b"KorTube" in apk_html
             and b"__ktHandleBack" in apk_html
             and b"KtAndroid" in apk_html
+            and b"__ktOnPinch" in apk_html
+            and b"__ktOnGoogleCookieCaptured" in apk_html
+            and b"kt-gesture-hud" in apk_html
             and b"view-music" in apk_html
             and b"vinyl-overlay" in apk_html
             and b"w-lyrics-card" in apk_html
         )
+    ma_src = open(os.path.join(repo_dir, "android", "src", "dev", "korus", "kortube", "MainActivity.java"), encoding="utf-8").read()
+    for sym in [
+        "FLAG_KEEP_SCREEN_ON",
+        "LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES",
+        "openGoogleSignIn",
+        "setFullscreen",
+        "setScreenBrightness",
+        "adjustVolume",
+        "dispatchTouchEvent",
+        "__ktOnPinch",
+        "hasSapisidSession",
+    ]:
+        assert sym in ma_src, f"MainActivity.java missing required v0.4.0 native bridge feature: {sym}"
     badging = subprocess.check_output(
         ["/opt/android-sdk/build-tools/35.0.0/aapt2", "dump", "badging", apk_path], text=True
     )
     assert "package: name='dev.korus.kortube'" in badging
-    assert "versionCode='3'" in badging and "versionName='0.3.0'" in badging, f"Expected v0.3.0 in badging:\n{badging}"
+    assert "versionCode='4'" in badging and "versionName='0.4.0'" in badging, f"Expected v0.4.0 in badging:\n{badging}"
     assert "launchable-activity: name='dev.korus.kortube.MainActivity'" in badging, f"Missing launchable-activity in badging:\n{badging}"
     assert "leanback-launchable-activity: name='dev.korus.kortube.MainActivity'" in badging, f"Missing TV Leanback launcher in badging:\n{badging}"
     assert "android.permission.READ_MEDIA_VIDEO" in badging
-    print("[APK 1] APK v0.3.0 multi-ABI native Rust .so libs (arm64/armv7/x86_64), PiP, Leanback TV & READ_MEDIA_VIDEO verified")
+    print("[APK 1] APK v0.4.0 multi-ABI Rust .so libs, keep-screen-on, notch cutout, native pinch & Google Sign-In verified")
 
     classes_dir = os.path.join(repo_dir, "android", "build", "classes")
     jtmp = tempfile.mkdtemp(prefix="kt-apk-live-")

@@ -43,7 +43,29 @@ public final class NativeBridge {
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(20000);
             conn.setInstanceFollowRedirects(true);
-            if (referer != null && referer.startsWith("__POST_JSON__\n")) {
+            if (referer != null && referer.startsWith("__AUTH_POST_JSON__\n")) {
+                String rest = referer.substring("__AUTH_POST_JSON__\n".length());
+                int p1 = rest.indexOf('\n');
+                int p2 = p1 >= 0 ? rest.indexOf('\n', p1 + 1) : -1;
+                if (p1 >= 0 && p2 > p1) {
+                    String cookie = rest.substring(0, p1);
+                    String auth = rest.substring(p1 + 1, p2);
+                    String jsonBody = rest.substring(p2 + 1);
+                    conn.setRequestMethod("POST");
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/json");
+                    conn.setRequestProperty("Origin", "https://www.youtube.com");
+                    conn.setRequestProperty("X-Origin", "https://www.youtube.com");
+                    conn.setRequestProperty("X-Goog-AuthUser", "0");
+                    if (!cookie.isEmpty()) conn.setRequestProperty("Cookie", cookie);
+                    if (!auth.isEmpty()) conn.setRequestProperty("Authorization", auth);
+                    conn.setRequestProperty("User-Agent",
+                            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+                    try (java.io.OutputStream os = conn.getOutputStream()) {
+                        os.write(jsonBody.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    }
+                }
+            } else if (referer != null && referer.startsWith("__POST_JSON__\n")) {
                 String jsonBody = referer.substring("__POST_JSON__\n".length());
                 conn.setRequestMethod("POST");
                 conn.setDoOutput(true);

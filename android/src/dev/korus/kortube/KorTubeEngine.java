@@ -806,7 +806,25 @@ public class KorTubeEngine {
                 String term = qm.getOrDefault("q", "__fresh_home__");
                 String cont = qm.getOrDefault("continuation", "").trim();
                 boolean shortsOnly = "1".equals(qm.get("shorts"));
-                long refreshNum = parseLongSafe(qm.get("refresh"), 0L);
+                String rawRef = qm.getOrDefault("refresh", "");
+                long refreshNum = ("auto".equals(rawRef) || (rawRef.isEmpty() && "__fresh_home__".equals(term)))
+                        ? ((System.currentTimeMillis() / 2000L) % 97L + 1L)
+                        : parseLongSafe(rawRef, 0L);
+                if ("__fresh_home__".equals(term) && !shortsOnly) {
+                    String ytCookie = readGoogleCookie(store);
+                    if (!ytCookie.isEmpty()) {
+                        String[] br = fetchYtBrowsePageRaw(ytCookie, "FEwhat_to_watch", cont);
+                        if (br[0] != null) {
+                            YtFeedResult gr = parseYtInnerTube(br[0]);
+                            if (!gr.items.isEmpty()) {
+                                writeResp(rawOut, "200 OK", "application/json",
+                                        "{\"query\":\"google_home\",\"source\":\"google_youtube\",\"next_token\":\""
+                                                + jsonEsc(gr.nextToken) + "\",\"items\":[" + cardsToJsonArray(gr.items) + "]}");
+                                return;
+                            }
+                        }
+                    }
+                }
                 String effTerm = cont.isEmpty() ? selectFreshSeed(term, refreshNum, "", "") : term;
                 if ("1".equals(qm.get("track")) && cont.isEmpty() && !effTerm.trim().isEmpty()) {
                     store.recordTaste("", "", effTerm.trim(), 2L);
@@ -817,6 +835,68 @@ public class KorTubeEngine {
                 String vid = qm.getOrDefault("v", "").trim();
                 String cont = qm.getOrDefault("continuation", "").trim();
                 writeResp(rawOut, "200 OK", "application/json", fetchYtNextPageJson(vid, cont));
+            } else if ("GET".equals(method) && "/api/yt/google_status".equals(pathOnly)) {
+                String clean = readGoogleCookie(store);
+                boolean hasSap = !extractSapisid(clean).isEmpty();
+                String nm = readFileString(new File(store.userDir, "yt_google_name.txt"));
+                if (nm == null) nm = "";
+                nm = nm.trim();
+                boolean conn = !clean.isEmpty() && hasSap;
+                if (nm.isEmpty() && conn) nm = "Google YouTube Account";
+                writeResp(rawOut, "200 OK", "application/json",
+                        "{\"connected\":" + conn + ",\"has_sapisid\":" + hasSap
+                                + ",\"account_name\":\"" + jsonEsc(nm) + "\"}");
+            } else if ("POST".equals(method) && "/api/yt/google_auth".equals(pathOnly)) {
+                String cookieVal = "";
+                String hintName = "";
+                String trimB = body.trim();
+                if (trimB.startsWith("{")) {
+                    cookieVal = extractJsonEscapedField(trimB, "cookie");
+                    hintName = extractJsonEscapedField(trimB, "name");
+                } else {
+                    Map<String, String> f = parseFormKv(body);
+                    cookieVal = f.getOrDefault("cookie", "");
+                    hintName = f.getOrDefault("name", "");
+                }
+                String cleanCookie = sanitizeCookieHeader(cookieVal);
+                if (extractSapisid(cleanCookie).isEmpty()) {
+                    writeResp(rawOut, "400 Bad Request", "application/json",
+                            "{\"ok\":false,\"error\":\"Cookie must include YouTube SAPISID or __Secure-3PAPISID\"}");
+                    return;
+                }
+                if (!store.userDir.exists()) store.userDir.mkdirs();
+                writeFileString(new File(store.userDir, "yt_google_cookie.txt"), cleanCookie);
+                String[] prof = fetchYtAccountProfile(cleanCookie);
+                String finalName = !prof[0].isEmpty() ? prof[0]
+                        : (!hintName.trim().isEmpty() ? hintName.trim() : "Google YouTube Account");
+                writeFileString(new File(store.userDir, "yt_google_name.txt"), finalName);
+                writeResp(rawOut, "200 OK", "application/json",
+                        "{\"ok\":true,\"connected\":true,\"account_name\":\"" + jsonEsc(finalName)
+                                + "\",\"avatar\":\"" + jsonEsc(prof[1]) + "\"}");
+            } else if (("DELETE".equals(method) && "/api/yt/google_auth".equals(pathOnly))
+                    || ("POST".equals(method) && "/api/yt/google_logout".equals(pathOnly))) {
+                new File(store.userDir, "yt_google_cookie.txt").delete();
+                new File(store.userDir, "yt_google_name.txt").delete();
+                writeResp(rawOut, "200 OK", "application/json", "{\"ok\":true,\"connected\":false}");
+            } else if ("GET".equals(method) && "/api/yt/google_feed".equals(pathOnly)) {
+                Map<String, String> qm = parseFormKv(queryStr);
+                String tab = qm.getOrDefault("tab", "home");
+                String cont = qm.getOrDefault("continuation", "").trim();
+                String browseId = ("subs".equals(tab) || "subscriptions".equals(tab)) ? "FEsubscriptions"
+                        : (("library".equals(tab) || "playlists".equals(tab)) ? "FElibrary"
+                        : (("liked".equals(tab) || "likes".equals(tab)) ? "VLLL" : "FEwhat_to_watch"));
+                String clean = readGoogleCookie(store);
+                if (clean.isEmpty() || extractSapisid(clean).isEmpty()) {
+                    writeResp(rawOut, "200 OK", "application/json",
+                            "{\"connected\":false,\"tab\":\"" + jsonEsc(tab) + "\",\"next_token\":\"\",\"items\":[],\"playlists\":[]}");
+                    return;
+                }
+                String[] br = fetchYtBrowsePageRaw(clean, browseId, cont);
+                YtFeedResult res = br[0] != null ? parseYtInnerTube(br[0]) : new YtFeedResult(new ArrayList<>(), "");
+                String plsArr = "FElibrary".equals(browseId) && br[0] != null ? parseYtPlaylistsJsonArray(br[0]) : "";
+                writeResp(rawOut, "200 OK", "application/json",
+                        "{\"connected\":true,\"tab\":\"" + jsonEsc(tab) + "\",\"next_token\":\"" + jsonEsc(res.nextToken)
+                                + "\",\"items\":[" + cardsToJsonArray(res.items) + "],\"playlists\":[" + plsArr + "]}");
             } else if ("GET".equals(method) && "/api/archive/videos".equals(pathOnly)) {
                 Map<String, String> qm = parseFormKv(queryStr);
                 String term = qm.getOrDefault("q", "blender animation");
@@ -1114,6 +1194,31 @@ public class KorTubeEngine {
         String seedTitle = qm.getOrDefault("seed_title", "");
         String seedCh = qm.getOrDefault("seed_channel", "");
         String seedQuery = qm.getOrDefault("seed_query", "");
+        String contEarly = qm.getOrDefault("continuation", "").trim();
+        String ytCookie = readGoogleCookie(store);
+        if (!ytCookie.isEmpty() && "home".equals(mode) && seedTitle.trim().isEmpty() && seedQuery.trim().isEmpty()) {
+            String[] br = fetchYtBrowsePageRaw(ytCookie, "FEwhat_to_watch", contEarly);
+            if (br[0] != null) {
+                YtFeedResult gr = parseYtInnerTube(br[0]);
+                if (!gr.items.isEmpty()) {
+                    String[] ttNow;
+                    synchronized (store) {
+                        ttNow = store.topTaste();
+                    }
+                    List<String> chips = tasteSuggestionChips(ttNow[0], ttNow[1]);
+                    StringBuilder cj = new StringBuilder("[");
+                    for (int i = 0; i < chips.size(); i++) {
+                        if (i > 0) cj.append(',');
+                        cj.append("\"").append(jsonEsc(chips.get(i))).append("\"");
+                    }
+                    cj.append("]");
+                    return "{\"personalized\":true,\"source\":\"google_youtube\",\"lang\":\"" + jsonEsc(ttNow[0])
+                            + "\",\"genre\":\"" + jsonEsc(ttNow[1])
+                            + "\",\"query\":\"google_home\",\"next_token\":\"" + jsonEsc(gr.nextToken)
+                            + "\",\"chips\":" + cj + ",\"items\":[" + cardsToJsonArray(gr.items) + "]}";
+                }
+            }
+        }
         String[] seedSig = extractTasteSignals(seedTitle, seedCh, seedQuery);
         String[] tt;
         boolean hasHist;
@@ -1562,6 +1667,11 @@ public class KorTubeEngine {
     }
 
     private static String httpPostJson(String urlStr, String jsonBody, int timeoutMs) {
+        return httpPostJsonWithHeaders(urlStr, jsonBody, null, null, timeoutMs);
+    }
+
+    private static String httpPostJsonWithHeaders(
+            String urlStr, String jsonBody, String cookie, String authHeader, int timeoutMs) {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(urlStr);
@@ -1573,6 +1683,14 @@ public class KorTubeEngine {
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setRequestProperty("Origin", "https://www.youtube.com");
+            conn.setRequestProperty("X-Origin", "https://www.youtube.com");
+            if (cookie != null && !cookie.isEmpty()) {
+                conn.setRequestProperty("X-Goog-AuthUser", "0");
+                conn.setRequestProperty("Cookie", cookie);
+            }
+            if (authHeader != null && !authHeader.isEmpty()) {
+                conn.setRequestProperty("Authorization", authHeader);
+            }
             conn.setRequestProperty("User-Agent",
                     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
             try (OutputStream os = conn.getOutputStream()) {
@@ -1595,6 +1713,110 @@ public class KorTubeEngine {
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    private static String sha1Hex(String s) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-1");
+            byte[] dig = md.digest(s.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : dig) sb.append(String.format("%02x", b & 0xff));
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static String extractCookieVal(String cookie, String key) {
+        if (cookie == null) return "";
+        for (String part : cookie.split(";")) {
+            String p = part.trim();
+            int eq = p.indexOf('=');
+            if (eq > 0 && p.substring(0, eq).trim().equals(key)) {
+                String v = p.substring(eq + 1).trim();
+                if (!v.isEmpty()) return v;
+            }
+        }
+        return "";
+    }
+
+    private static String extractSapisid(String cookie) {
+        String s = extractCookieVal(cookie, "SAPISID");
+        if (s.isEmpty()) s = extractCookieVal(cookie, "__Secure-3PAPISID");
+        if (s.isEmpty()) s = extractCookieVal(cookie, "__Secure-1PAPISID");
+        return s;
+    }
+
+    private static String sanitizeCookieHeader(String raw) {
+        if (raw == null) return "";
+        return raw.replace("\r", "").replace("\n", "").replace("\0", "").trim();
+    }
+
+    private static String readGoogleCookie(ProfileStore store) {
+        String raw = readFileString(new File(store.userDir, "yt_google_cookie.txt"));
+        return sanitizeCookieHeader(raw);
+    }
+
+    private static String httpPostJsonAuthed(String urlStr, String jsonBody, String cookie, int timeoutMs) {
+        String clean = sanitizeCookieHeader(cookie);
+        String sap = extractSapisid(clean);
+        if (sap.isEmpty()) return httpPostJson(urlStr, jsonBody, timeoutMs);
+        long now = System.currentTimeMillis() / 1000L;
+        String auth = "SAPISIDHASH " + now + "_" + sha1Hex(now + " " + sap + " https://www.youtube.com");
+        return httpPostJsonWithHeaders(urlStr, jsonBody, clean, auth, timeoutMs);
+    }
+
+    private static String[] fetchYtAccountProfile(String cookie) {
+        String body = "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}}}";
+        String raw = httpPostJsonAuthed(
+                "https://www.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false",
+                body, cookie, 8000);
+        if (raw == null || raw.isEmpty()) return new String[]{"", ""};
+        String name = extractJsonFieldAfter(raw, "\"accountName\":", "simpleText");
+        if (name.isEmpty()) name = extractJsonFieldAfter(raw, "\"channelHandle\":", "simpleText");
+        String avatar = extractJsonFieldAfter(raw, "\"accountPhoto\":", "url");
+        return new String[]{name, avatar};
+    }
+
+    private static String[] fetchYtBrowsePageRaw(String cookie, String browseId, String continuation) {
+        String cont = continuation != null ? continuation.trim() : "";
+        String body = !cont.isEmpty()
+                ? "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}},\"continuation\":\"" + jsonEsc(cont) + "\"}"
+                : "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}},\"browseId\":\"" + jsonEsc(browseId) + "\"}";
+        String raw = httpPostJsonAuthed("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false", body, cookie, 12000);
+        return new String[]{raw};
+    }
+
+    private static String parseYtPlaylistsJsonArray(String raw) {
+        StringBuilder sb = new StringBuilder();
+        Set<String> seen = new LinkedHashSet<>();
+        for (String pat : new String[]{"\"gridPlaylistRenderer\":{\"playlistId\":\"", "\"playlistRenderer\":{\"playlistId\":\""}) {
+            int idx = 0;
+            while (seen.size() < 32) {
+                int pos = raw.indexOf(pat, idx);
+                if (pos < 0) break;
+                int idStart = pos + pat.length();
+                idx = idStart;
+                int q = raw.indexOf('"', idStart);
+                if (q <= idStart) continue;
+                String id = raw.substring(idStart, q);
+                if (seen.contains(id)) continue;
+                String win = raw.substring(idStart, Math.min(raw.length(), idStart + 3200));
+                String title = extractJsonFieldAfter(win, "\"title\":", "simpleText");
+                if (title.isEmpty()) title = extractJsonFieldAfter(win, "\"title\":", "text");
+                if (title.isEmpty()) continue;
+                seen.add(id);
+                String cnt = extractJsonFieldAfter(win, "\"videoCountShortText\":", "simpleText");
+                if (cnt.isEmpty()) cnt = "Playlist";
+                String thumb = extractJsonFieldAfter(win, "\"thumbnails\":[", "url");
+                if (sb.length() > 0) sb.append(',');
+                sb.append("{\"id\":\"").append(jsonEsc(id))
+                        .append("\",\"title\":\"").append(jsonEsc(title))
+                        .append("\",\"count\":\"").append(jsonEsc(cnt))
+                        .append("\",\"thumb\":\"").append(jsonEsc(thumb)).append("\"}");
+            }
+        }
+        return sb.toString();
     }
 
     private YtFeedResult fetchYtFeedPageRes(String term, String continuation, boolean shortsOnly) {
@@ -1677,7 +1899,9 @@ public class KorTubeEngine {
         List<YtCard> cards = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         parseYtRendererList(raw, "\"videoRenderer\":{\"videoId\":\"", cards, seen, 60);
+        parseYtRendererList(raw, "\"gridVideoRenderer\":{\"videoId\":\"", cards, seen, 60);
         parseYtRendererList(raw, "\"compactVideoRenderer\":{\"videoId\":\"", cards, seen, 60);
+        parseYtRendererList(raw, "\"playlistVideoRenderer\":{\"videoId\":\"", cards, seen, 60);
         parseYtLockupList(raw, cards, seen, 60);
         parseYtShortsLockupList(raw, cards, seen, 75);
         String nextTok = extractContinuationToken(raw);

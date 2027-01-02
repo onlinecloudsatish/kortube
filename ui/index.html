@@ -1361,6 +1361,102 @@ body.tv-mode .chip:focus,body.tv-mode .nav-btn:focus{
   .chip{padding:6px 11px;font-size:12px}
   .w-title{font-size:16.5px}
 }
+.ptr-pill{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
+  height:0;
+  opacity:0;
+  overflow:hidden;
+  margin:0 auto;
+  padding:0 16px;
+  border-radius:999px;
+  background:rgba(16,17,24,.92);
+  border:1px solid rgba(255,0,38,.45);
+  color:#fff;
+  font-size:12.5px;
+  font-weight:700;
+  backdrop-filter:blur(18px);
+  -webkit-backdrop-filter:blur(18px);
+  transition:height .18s ease,opacity .18s ease,margin .18s ease;
+}
+.ptr-pill.visible{height:36px;opacity:1;margin:2px auto 8px}
+body.kt-fullscreen{overflow:hidden;background:#000}
+body.kt-fullscreen .app-shell,body.kt-fullscreen .mob-nav,body.kt-fullscreen .mini-dock{display:none!important}
+body.kt-fullscreen #watch-stage{
+  position:fixed!important;
+  left:0!important;
+  top:0!important;
+  width:100vw!important;
+  width:100dvw!important;
+  height:100vh!important;
+  height:100dvh!important;
+  max-height:none!important;
+  border-radius:0!important;
+  border:0!important;
+  z-index:200!important;
+  background:#000!important;
+}
+body.kt-zoom-fill #yt-stage,body.kt-zoom-fill #html5-vid{
+  transform:scale(1.22);
+  transform-origin:center center;
+  object-fit:cover!important;
+}
+#yt-stage,#html5-vid{transition:transform .22s cubic-bezier(.22,.8,.22,1)}
+.kt-gesture-hud{
+  position:absolute;
+  top:16px;
+  left:50%;
+  transform:translateX(-50%) translateY(-8px);
+  z-index:35;
+  padding:8px 16px;
+  border-radius:999px;
+  background:rgba(12,12,18,.86);
+  border:1px solid rgba(255,0,38,.55);
+  color:#fff;
+  font-size:13px;
+  font-weight:800;
+  letter-spacing:.2px;
+  backdrop-filter:blur(18px);
+  -webkit-backdrop-filter:blur(18px);
+  box-shadow:0 8px 26px rgba(255,0,38,.28);
+  pointer-events:none;
+  opacity:0;
+  transition:opacity .16s ease,transform .16s ease;
+}
+.kt-gesture-hud.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.kt-fs-controls{
+  position:absolute;
+  left:12px;
+  right:12px;
+  bottom:52px;
+  z-index:32;
+  display:none;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  pointer-events:none;
+}
+body.kt-fullscreen .kt-fs-controls{display:flex}
+.kt-fs-controls .pill-btn{
+  pointer-events:auto;
+  background:rgba(12,12,18,.78);
+  border:1px solid rgba(255,255,255,.18);
+  color:#fff;
+  backdrop-filter:blur(14px);
+}
+.kt-fs-lock-shield{
+  position:absolute;
+  inset:0;
+  z-index:30;
+  display:none;
+  align-items:flex-end;
+  justify-content:center;
+  padding-bottom:24px;
+  background:transparent;
+}
+.kt-fs-lock-shield.active{display:flex}
 </style>
 </head>
 <body>
@@ -1452,6 +1548,7 @@ body.tv-mode .chip:focus,body.tv-mode .nav-btn:focus{
     </header>
 
     <div class="scroll-area" id="main-scroll">
+      <div id="ptr-pill" class="ptr-pill"><span id="ptr-lbl">Pull down to refresh feed</span></div>
       <div id="view-home" class="col" style="gap:20px">
         <div class="chip-bar" id="cat-strip">
           <button type="button" class="chip active" data-cat="trending tech documentary music 2026">All</button>
@@ -1552,6 +1649,7 @@ body.tv-mode .chip:focus,body.tv-mode .nav-btn:focus{
             <button type="button" class="pill-btn sm" id="btn-cc">CC</button>
             <button type="button" class="pill-btn sm" id="btn-loop">Loop: Off</button>
             <button type="button" class="pill-btn sm" id="btn-theater">Theater</button>
+            <button type="button" class="pill-btn sm" id="btn-fullscreen">Fullscreen</button>
             <button type="button" class="pill-btn sm" id="btn-mini">Mini-Player</button>
             <button type="button" class="pill-btn sm" id="btn-pip" style="display:none">PiP</button>
             <button type="button" class="pill-btn sm" id="btn-stats">Stats</button>
@@ -1743,7 +1841,10 @@ body.tv-mode .chip:focus,body.tv-mode .nav-btn:focus{
       <div id="view-subs" class="col" style="display:none;gap:16px">
         <div class="shelf-head">
           <span class="shelf-title">Subscriptions</span>
-          <span class="mut-xs" id="subs-cnt"></span>
+          <div class="row" style="gap:8px">
+            <span class="mut-xs" id="subs-cnt"></span>
+            <button type="button" class="pill-btn grad sm" id="btn-subs-google">Sync Google Account</button>
+          </div>
         </div>
         <div id="subs-chips" class="chip-bar"></div>
         <div id="grid-subs" class="yt-grid"></div>
@@ -1832,6 +1933,17 @@ body.tv-mode .chip:focus,body.tv-mode .nav-btn:focus{
 <div class="player-wrap stage-hidden" id="watch-stage">
   <div id="yt-stage" style="width:100%;height:100%;display:none"></div>
   <video id="html5-vid" controls playsinline style="display:none"></video>
+  <div class="kt-gesture-hud" id="kt-gesture-hud"></div>
+  <div class="kt-fs-controls" id="kt-fs-controls">
+    <div class="row" style="gap:6px">
+      <button type="button" class="pill-btn sm" id="btn-fs-exit">Exit Fullscreen</button>
+      <button type="button" class="pill-btn sm" id="btn-fs-zoom">Zoom to Fill</button>
+    </div>
+    <button type="button" class="pill-btn sm" id="btn-fs-lock">Lock Touch</button>
+  </div>
+  <div class="kt-fs-lock-shield" id="kt-lock-shield">
+    <button type="button" class="pill-btn grad sm" id="btn-fs-unlock">Screen Locked · Tap to Unlock</button>
+  </div>
   <div class="vinyl-overlay" id="vinyl-overlay">
     <div class="vinyl-disc"><img id="vinyl-art" class="vinyl-art" alt=""/></div>
     <div class="col" style="align-items:center;gap:4px;text-align:center">
@@ -1943,6 +2055,24 @@ body.tv-mode .chip:focus,body.tv-mode .nav-btn:focus{
     <div class="row" style="justify-content:space-between">
       <b style="font-size:17px" id="auth-modal-title">KorTube Profile &amp; Sign In</b>
       <button type="button" class="icon-btn" id="btn-auth-close" style="width:30px;height:30px"></button>
+    </div>
+
+    <div id="auth-google-box" class="glass-card" style="padding:12px;gap:9px;border:1px solid rgba(255,0,38,.35)">
+      <div class="row" style="justify-content:space-between">
+        <div class="col" style="gap:2px">
+          <b style="font-size:14.5px">Real Google / YouTube Sync</b>
+          <span class="mut-xs" id="google-sync-status">Not connected · Sign in to sync YouTube Playlists, Subscriptions &amp; Home feed</span>
+        </div>
+      </div>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button type="button" id="btn-google-signin" class="pill-btn grad sm">Sign in with Google</button>
+        <button type="button" id="btn-google-cookie-toggle" class="pill-btn sm">Paste Cookie (Web/PC)</button>
+        <button type="button" id="btn-google-logout" class="pill-btn sm" style="display:none">Disconnect Google</button>
+      </div>
+      <div id="google-cookie-panel" class="col" style="display:none;gap:7px">
+        <textarea id="google-cookie-in" class="field" rows="2" placeholder="Paste YouTube Cookie header containing SAPISID=...; SID=..."></textarea>
+        <button type="button" id="btn-google-cookie-save" class="pill-btn grad sm" style="justify-content:center">Connect YouTube Session</button>
+      </div>
     </div>
 
     <div id="auth-signed-box" class="glass-card" style="display:none;padding:12px;gap:8px">
@@ -2086,7 +2216,9 @@ var curShortIdx=0,libTab='history',activePlaylistName='Watch Later';
 var stateRestored=false,uiSyncTimer=null,toastTimer=null,progTimer=null,suggestTimer=null;
 var ytApiLoading=false,ytApiQueue=[],ytReadySeen=false,ytWatchdog=null,ytGen=0,altIds=[],altIdx=0;
 var feedCache={};
-var homeNextToken='',homeFeedQuery='__fresh_home__',homeFeedMode='feed',homeRefreshTick=0,homeLoadingMore=false,homeSeenIds={};
+var homeNextToken='',homeFeedQuery='__fresh_home__',homeFeedMode='feed',homeRefreshTick=(Math.floor(Date.now()/1500)%97)+1,homeLoadingMore=false,homeSeenIds={};
+var appFullscreen=false,zoomFill=false,touchLocked=false,gestureHudTimer=null;
+var googleAuth={connected:false,account_name:'',subs:[],playlists:[]};
 var musicNextToken='',musicLoadingMore=false,musicSeenIds={},musicRefreshTick=0;
 var shortsNextToken='',shortsLoadingMore=false;
 var upNextToken='',upNextLoadingMore=false;
@@ -2195,11 +2327,87 @@ var EXPLORE_ITEMS=[
 
 var playerLive=false;
 
+function showGestureHud(msg){
+  var hud=q('kt-gesture-hud');if(!hud)return;
+  hud.textContent=msg;
+  hud.classList.add('show');
+  if(gestureHudTimer)clearTimeout(gestureHudTimer);
+  gestureHudTimer=setTimeout(function(){hud.classList.remove('show');},1100);
+}
+
+function setZoomFill(on,silent){
+  zoomFill=Boolean(on);
+  document.body.classList.toggle('kt-zoom-fill',zoomFill);
+  if(q('btn-fs-zoom')){
+    q('btn-fs-zoom').textContent=zoomFill?'Fit Original':'Zoom to Fill';
+    q('btn-fs-zoom').classList.toggle('grad',zoomFill);
+  }
+  if(!silent)showGestureHud(zoomFill?'Zoomed to fill':'Original');
+}
+
+function setTouchLock(on){
+  touchLocked=Boolean(on);
+  if(q('kt-lock-shield'))q('kt-lock-shield').classList.toggle('active',touchLocked&&appFullscreen);
+  if(q('btn-fs-lock'))q('btn-fs-lock').textContent=touchLocked?'Unlock':'Lock Touch';
+  showGestureHud(touchLocked?'Screen Locked':'Unlocked');
+}
+
+function setAppFullscreen(on){
+  appFullscreen=Boolean(on);
+  if(!appFullscreen&&touchLocked){touchLocked=false;if(q('kt-lock-shield'))q('kt-lock-shield').classList.remove('active');}
+  document.body.classList.toggle('kt-fullscreen',appFullscreen);
+  if(q('btn-fullscreen'))q('btn-fullscreen').classList.toggle('grad',appFullscreen);
+  try{
+    if(window.KtAndroid&&typeof window.KtAndroid.setFullscreen==='function'){
+      window.KtAndroid.setFullscreen(appFullscreen);
+    }else if(appFullscreen&&document.documentElement&&document.documentElement.requestFullscreen){
+      document.documentElement.requestFullscreen().catch(function(){});
+    }else if(!appFullscreen&&document.fullscreenElement&&document.exitFullscreen){
+      document.exitFullscreen().catch(function(){});
+    }
+  }catch(e){}
+  syncStageBounds();
+  requestAnimationFrame(syncStageBounds);
+}
+
+window.__ktExitFullscreenUi=function(){
+  if(appFullscreen){
+    appFullscreen=false;
+    touchLocked=false;
+    document.body.classList.remove('kt-fullscreen');
+    if(q('kt-lock-shield'))q('kt-lock-shield').classList.remove('active');
+    if(q('btn-fullscreen'))q('btn-fullscreen').classList.remove('grad');
+    setZoomFill(false,true);
+    syncStageBounds();
+  }
+};
+
+document.addEventListener('fullscreenchange',function(){
+  if(!document.fullscreenElement&&appFullscreen&&!(window.KtAndroid&&window.KtAndroid.isFullscreen&&window.KtAndroid.isFullscreen())){
+    window.__ktExitFullscreenUi();
+  }
+});
+
+if(q('btn-fullscreen'))q('btn-fullscreen').addEventListener('click',function(){setAppFullscreen(!appFullscreen);});
+if(q('btn-fs-exit'))q('btn-fs-exit').addEventListener('click',function(){setAppFullscreen(false);});
+if(q('btn-fs-zoom'))q('btn-fs-zoom').addEventListener('click',function(){setZoomFill(!zoomFill);});
+if(q('btn-fs-lock'))q('btn-fs-lock').addEventListener('click',function(){setTouchLock(!touchLocked);});
+if(q('btn-fs-unlock'))q('btn-fs-unlock').addEventListener('click',function(){setTouchLock(false);});
+
 function syncStageBounds(){
   var stage=q('watch-stage');if(!stage)return;
   if(!playerLive){
     stage.classList.add('stage-hidden');
     stage.classList.remove('stage-mini');
+    return;
+  }
+  if(appFullscreen&&curView==='watch'){
+    stage.classList.remove('stage-hidden');
+    stage.classList.remove('stage-mini');
+    stage.style.left='0px';
+    stage.style.top='0px';
+    stage.style.width='100%';
+    stage.style.height='100%';
     return;
   }
   var anchor=(curView==='watch')?q('watch-anchor'):(q('mini-dock').classList.contains('open')?q('mini-video-slot'):null);
@@ -2262,6 +2470,9 @@ function setView(v,opts){
   var o=opts||{};
   if(curView&&curView!=='watch'&&q('main-scroll')){
     scrollByView[curView]=q('main-scroll').scrollTop||0;
+  }
+  if(v!=='watch'&&appFullscreen){
+    setAppFullscreen(false);
   }
   if(curView==='watch'&&v!=='watch'&&playerLive){
     if(v==='shorts'){
@@ -2371,6 +2582,7 @@ document.addEventListener('click',function(e){
 });
 
 window.__ktHandleBack=function(){
+  if(appFullscreen){setAppFullscreen(false);return true;}
   if(q('main-hdr').classList.contains('search-open')){closeMobileSearch();return true;}
   if(closeAllOverlays())return true;
   if(q('sidebar').classList.contains('open')){toggleSidebar(false);return true;}
@@ -2395,8 +2607,7 @@ function saveAppState(){
       activePlaylistName:activePlaylistName,
       recentSearches:recentSearches.slice(0,10),
       bellPrefs:bellPrefs,
-      ambientOn:ambientOn,
-      homeVideos:rawHomeVideos.slice(0,24)
+      ambientOn:ambientOn
     };
     var raw=JSON.stringify(st);
     localStorage.setItem(uiStorageKey(),raw);
@@ -2998,6 +3209,7 @@ function openWatch(v,listCtx,opts){
 
   stopPlayers();
   playerLive=true;
+  syncAndroidPlaying(true);
   syncStageBounds();
   requestAnimationFrame(syncStageBounds);
   if(q('mini-prog-fill'))q('mini-prog-fill').style.width='4%';
@@ -3239,19 +3451,190 @@ q('btn-mini-next').addEventListener('click',function(){
 });
 q('btn-mini-close').addEventListener('click',closeMiniPlayer);
 
-// YouTube-style Watch swipe-down minimize + double-tap +/-10s seek gestures
+// Complete YouTube/BloodTube-grade touch gestures + Pull-to-Refresh + 2-finger Pinch Fullscreen/Zoom
 (function wireYouTubeGestures(){
   var wx=0,wy=0,lastTapTs=0,lastTapSide='';
+  var pinchStartDist=0,pinchLastScale=1,isPinching=false,pinchActed=false;
+  var holdTimer=null,speedBoostActive=false,prevSpeedRate=1;
+  var dragMode='',startBright=0.7,volAccum=0,scrubDeltaSec=0;
   var host=q('watch-stage');
+
+  function getActiveRate(){
+    var hv=q('html5-vid');
+    if(hv&&hv.style.display!=='none')return hv.playbackRate||1;
+    if(window.ytPlayer&&window.ytPlayer.getPlaybackRate){try{return window.ytPlayer.getPlaybackRate()||1;}catch(e){}}
+    return Number(q('w-speed')?q('w-speed').value:1)||1;
+  }
+  function setActiveRate(r){
+    var hv=q('html5-vid');
+    if(hv&&hv.style.display!=='none')hv.playbackRate=r;
+    else if(window.ytPlayer&&window.ytPlayer.setPlaybackRate){try{window.ytPlayer.setPlaybackRate(r);}catch(e){}}
+  }
+  function seekByDelta(sec){
+    var hv=q('html5-vid');
+    if(hv&&hv.style.display!=='none'){
+      var nt=Math.max(0,Math.min(hv.duration||99999,(hv.currentTime||0)+sec));
+      hv.currentTime=nt;
+      return true;
+    }else if(window.ytPlayer&&window.ytPlayer.getCurrentTime){
+      try{
+        var yt=Math.max(0,(window.ytPlayer.getCurrentTime()||0)+sec);
+        window.ytPlayer.seekTo(yt,true);
+        return true;
+      }catch(err){}
+    }
+    return false;
+  }
+  function handlePinchScale(scale,phase){
+    if(curView!=='watch'||!playerLive||touchLocked)return;
+    if(phase==='start'){pinchActed=false;return;}
+    if(!pinchActed){
+      if(scale>=1.14){
+        pinchActed=true;
+        if(!appFullscreen){
+          setAppFullscreen(true);
+          showGestureHud('Fullscreen');
+        }else if(!zoomFill){
+          setZoomFill(true);
+        }
+      }else if(scale<=0.86){
+        pinchActed=true;
+        if(zoomFill){
+          setZoomFill(false);
+        }else if(appFullscreen){
+          setAppFullscreen(false);
+          showGestureHud('Standard View');
+        }
+      }
+    }
+    if(phase==='end'){pinchActed=false;}
+  }
+  window.__ktOnPinch=handlePinchScale;
+
+  function cancelHoldBoost(){
+    if(holdTimer){clearTimeout(holdTimer);holdTimer=null;}
+    if(speedBoostActive){
+      speedBoostActive=false;
+      setActiveRate(prevSpeedRate||1);
+      showGestureHud((prevSpeedRate||1)+'x Speed');
+    }
+  }
+
   host.addEventListener('touchstart',function(e){
-    if(e.touches&&e.touches[0]){wx=e.touches[0].clientX;wy=e.touches[0].clientY;}
+    if(curView!=='watch'||!playerLive||touchLocked)return;
+    dragMode='';scrubDeltaSec=0;volAccum=0;
+    if(e.touches&&e.touches.length===2){
+      cancelHoldBoost();
+      isPinching=true;
+      var dxp=e.touches[1].clientX-e.touches[0].clientX;
+      var dyp=e.touches[1].clientY-e.touches[0].clientY;
+      pinchStartDist=Math.max(24,Math.hypot(dxp,dyp));
+      pinchLastScale=1;
+      pinchActed=false;
+      return;
+    }
+    if(e.touches&&e.touches[0]){
+      isPinching=false;
+      wx=e.touches[0].clientX;wy=e.touches[0].clientY;
+      try{
+        if(window.KtAndroid&&window.KtAndroid.getScreenBrightness)startBright=window.KtAndroid.getScreenBrightness();
+      }catch(err){}
+      cancelHoldBoost();
+      holdTimer=setTimeout(function(){
+        holdTimer=null;
+        if(!dragMode&&!isPinching&&curView==='watch'&&playerLive&&!touchLocked){
+          prevSpeedRate=getActiveRate();
+          speedBoostActive=true;
+          setActiveRate(2);
+          showGestureHud('2.0x Speed >>');
+        }
+      },360);
+    }
   },{passive:true});
+
+  host.addEventListener('touchmove',function(e){
+    if(curView!=='watch'||!playerLive||touchLocked)return;
+    if(e.touches&&e.touches.length===2&&isPinching&&pinchStartDist>1){
+      var dxp=e.touches[1].clientX-e.touches[0].clientX;
+      var dyp=e.touches[1].clientY-e.touches[0].clientY;
+      pinchLastScale=Math.hypot(dxp,dyp)/pinchStartDist;
+      handlePinchScale(pinchLastScale,'move');
+      return;
+    }
+    if(!e.touches||!e.touches[0])return;
+    var dx=e.touches[0].clientX-wx;
+    var dy=e.touches[0].clientY-wy;
+    if(Math.hypot(dx,dy)>14&&holdTimer){clearTimeout(holdTimer);holdTimer=null;}
+    if(!dragMode&&Math.abs(dx)>28&&Math.abs(dx)>Math.abs(dy)*1.4){
+      dragMode='scrub';
+    }else if(!dragMode&&appFullscreen&&Math.abs(dy)>24&&Math.abs(dy)>Math.abs(dx)*1.3){
+      var rect=host.getBoundingClientRect();
+      var relX=(wx-rect.left)/Math.max(1,rect.width);
+      if(relX<0.36)dragMode='bright';
+      else if(relX>0.64)dragMode='vol';
+    }
+    if(dragMode==='scrub'){
+      scrubDeltaSec=Math.round(dx/5);
+      showGestureHud((scrubDeltaSec>=0?'+':'')+scrubDeltaSec+'s');
+    }else if(dragMode==='bright'){
+      var rectH=Math.max(120,host.getBoundingClientRect().height);
+      var bNext=Math.max(0.05,Math.min(1.0,startBright+(-dy/rectH)*0.9));
+      try{
+        if(window.KtAndroid&&window.KtAndroid.setScreenBrightness)window.KtAndroid.setScreenBrightness(bNext);
+        else host.style.filter='brightness('+(0.45+bNext*0.65).toFixed(2)+')';
+      }catch(err){}
+      showGestureHud('Brightness '+Math.round(bNext*100)+'%');
+    }else if(dragMode==='vol'){
+      var rectHv=Math.max(120,host.getBoundingClientRect().height);
+      var step=-Math.round((dy/rectHv)*35);
+      if(Math.abs(step-volAccum)>=3){
+        var diff=step-volAccum;
+        volAccum=step;
+        var pct=50;
+        try{
+          if(window.KtAndroid&&window.KtAndroid.adjustVolume)pct=window.KtAndroid.adjustVolume(diff);
+          else{
+            var hv=q('html5-vid');
+            hv.volume=Math.max(0,Math.min(1,(hv.volume||0.8)+diff/100));
+            pct=Math.round(hv.volume*100);
+          }
+        }catch(err){}
+        showGestureHud('Volume '+pct+'%');
+      }
+    }
+  },{passive:true});
+
   host.addEventListener('touchend',function(e){
-    if(curView!=='watch'||!e.changedTouches||!e.changedTouches[0])return;
+    cancelHoldBoost();
+    if(isPinching){
+      if(!e.touches||e.touches.length<2){
+        handlePinchScale(pinchLastScale,'end');
+        isPinching=false;
+      }
+      return;
+    }
+    if(curView!=='watch'||touchLocked||!e.changedTouches||!e.changedTouches[0])return;
+    if(dragMode==='scrub'){
+      if(Math.abs(scrubDeltaSec)>=2&&seekByDelta(scrubDeltaSec)){
+        showGestureHud((scrubDeltaSec>=0?'+':'')+scrubDeltaSec+'s');
+      }
+      dragMode='';
+      return;
+    }
+    if(dragMode==='bright'||dragMode==='vol'){dragMode='';return;}
     var dx=e.changedTouches[0].clientX-wx;
     var dy=e.changedTouches[0].clientY-wy;
+    if(dy<-54&&Math.abs(dy)>Math.abs(dx)*1.2){
+      if(!appFullscreen){setAppFullscreen(true);showGestureHud('Fullscreen');}
+      return;
+    }
     if(dy>58&&Math.abs(dy)>Math.abs(dx)*1.2){
-      setView(prevView==='watch'?'home':prevView);
+      if(appFullscreen){
+        setAppFullscreen(false);
+        showGestureHud('Portrait');
+      }else{
+        setView(prevView==='watch'?'home':prevView);
+      }
       return;
     }
     if(Math.abs(dx)<18&&Math.abs(dy)<18){
@@ -3259,17 +3642,8 @@ q('btn-mini-close').addEventListener('click',closeMiniPlayer);
       var rect=host.getBoundingClientRect();
       var side=(e.changedTouches[0].clientX-rect.left)<(rect.width/2)?'L':'R';
       if(now-lastTapTs<320&&lastTapSide===side){
-        var hv=q('html5-vid');
-        if(hv.style.display!=='none'){
-          var nt=Math.max(0,Math.min(hv.duration||99999,(hv.currentTime||0)+(side==='R'?10:-10)));
-          hv.currentTime=nt;
-          showToast(side==='R'?'+10s':'-10s');
-        }else if(window.ytPlayer&&window.ytPlayer.getCurrentTime){
-          try{
-            var yt=Math.max(0,(window.ytPlayer.getCurrentTime()||0)+(side==='R'?10:-10));
-            window.ytPlayer.seekTo(yt,true);
-            showToast(side==='R'?'+10s':'-10s');
-          }catch(err){}
+        if(seekByDelta(side==='R'?10:-10)){
+          showGestureHud(side==='R'?'+10s':'-10s');
         }
         lastTapTs=0;
       }else{
@@ -3277,6 +3651,7 @@ q('btn-mini-close').addEventListener('click',closeMiniPlayer);
       }
     }
   },{passive:true});
+  host.addEventListener('touchcancel',function(){cancelHoldBoost();isPinching=false;dragMode='';},{passive:true});
 
   var mx=0,my=0;
   var dock=q('mini-dock');
@@ -3293,6 +3668,41 @@ q('btn-mini-close').addEventListener('click',closeMiniPlayer);
       closeMiniPlayer();
     }
   },{passive:true});
+
+  // Home Pull-to-Refresh gesture at top of #main-scroll
+  var sc=q('main-scroll'),ptr=q('ptr-pill'),ptrLbl=q('ptr-lbl');
+  var ptrStartY=0,ptrActive=false,ptrPull=0;
+  if(sc&&ptr){
+    sc.addEventListener('touchstart',function(e){
+      if(curView==='home'&&(sc.scrollTop||0)<=2&&e.touches&&e.touches.length===1){
+        ptrStartY=e.touches[0].clientY;
+        ptrActive=true;
+        ptrPull=0;
+      }else{
+        ptrActive=false;
+      }
+    },{passive:true});
+    sc.addEventListener('touchmove',function(e){
+      if(!ptrActive||!e.touches||e.touches.length!==1)return;
+      if((sc.scrollTop||0)>4){ptrActive=false;ptr.classList.remove('visible');return;}
+      ptrPull=e.touches[0].clientY-ptrStartY;
+      if(ptrPull>18){
+        ptr.classList.add('visible');
+        if(ptrLbl)ptrLbl.textContent=(ptrPull>=64)?'Release to refresh feed':'Pull down to refresh...';
+      }
+    },{passive:true});
+    sc.addEventListener('touchend',function(){
+      if(ptrActive&&ptrPull>=64&&curView==='home'){
+        if(ptrLbl)ptrLbl.textContent='Refreshing recommendations...';
+        if(typeof window.__ktRefreshHomeFeed==='function')window.__ktRefreshHomeFeed();
+        setTimeout(function(){ptr.classList.remove('visible');},700);
+      }else{
+        ptr.classList.remove('visible');
+      }
+      ptrActive=false;
+      ptrPull=0;
+    },{passive:true});
+  }
 })();
 
 function ensureVinylBars(){
@@ -3759,9 +4169,50 @@ q('btn-ch-playall').addEventListener('click',function(){
 function renderSubsView(){
   var bar=q('subs-chips');bar.replaceChildren();
   var subs=stData.subscriptions||[];
+  if(q('btn-subs-google')){
+    q('btn-subs-google').textContent=googleAuth.connected?('Google: '+(googleAuth.account_name||'Linked')):'Sync Google Account';
+  }
+  if(googleAuth.connected){
+    q('subs-cnt').textContent=(subs.length+' local · Google Synced');
+    var gb=el('button','chip active','YouTube Subscriptions Feed');
+    gb.addEventListener('click',function(){
+      Array.prototype.forEach.call(bar.children,function(x){x.classList.remove('active');});
+      gb.classList.add('active');
+      renderSkeletonGrid('grid-subs',4);
+      apiFetch('/api/yt/google_feed?tab=subs').then(function(r){return r.json();}).then(function(d){
+        renderGrid('grid-subs',(d&&d.items)||[],'No YouTube subscription videos returned.');
+      });
+    });
+    bar.appendChild(gb);
+    subs.forEach(function(ch){
+      var b=el('button','chip',ch);
+      b.addEventListener('click',function(){
+        Array.prototype.forEach.call(bar.children,function(x){x.classList.remove('active');});
+        b.classList.add('active');
+        renderSkeletonGrid('grid-subs',4);
+        apiFetch('/api/yt/feed?q='+encodeURIComponent(ch)).then(function(r){return r.json();}).then(function(d){
+          renderGrid('grid-subs',(d&&d.items)||[],'No videos found for '+ch);
+        });
+      });
+      bar.appendChild(b);
+    });
+    renderSkeletonGrid('grid-subs',6);
+    apiFetch('/api/yt/google_feed?tab=subs').then(function(r){return r.json();}).then(function(d){
+      var items=(d&&d.items)||[];
+      if(items.length){renderGrid('grid-subs',items,'');return;}
+      if(subs.length){
+        apiFetch('/api/yt/feed?q='+encodeURIComponent(subs[0])).then(function(r2){return r2.json();}).then(function(d2){
+          renderGrid('grid-subs',(d2&&d2.items)||[],'No subscription videos yet.');
+        });
+      }else{
+        renderGrid('grid-subs',[],'No YouTube subscription videos found on this account.');
+      }
+    }).catch(function(){renderGrid('grid-subs',[],'Unable to load YouTube subscriptions.');});
+    return;
+  }
   q('subs-cnt').textContent=subs.length+' channels';
   if(!subs.length){
-    q('grid-subs').replaceChildren();q('grid-subs').appendChild(el('div','mut-xs','No subscriptions yet.'));return;
+    q('grid-subs').replaceChildren();q('grid-subs').appendChild(el('div','mut-xs','No subscriptions yet. Subscribe to channels or click "Sync Google Account" to load your real YouTube Subscriptions.'));return;
   }
   subs.forEach(function(ch,idx){
     var b=el('button','chip'+(idx===0?' active':''),ch);
@@ -3769,14 +4220,14 @@ function renderSubsView(){
       Array.prototype.forEach.call(bar.children,function(x){x.classList.remove('active');});
       b.classList.add('active');
       renderSkeletonGrid('grid-subs',4);
-      fetch('/api/yt/feed?q='+encodeURIComponent(ch)).then(function(r){return r.json();}).then(function(d){
+      apiFetch('/api/yt/feed?q='+encodeURIComponent(ch)).then(function(r){return r.json();}).then(function(d){
         renderGrid('grid-subs',(d&&d.items)||[],'No videos found for '+ch);
       });
     });
     bar.appendChild(b);
   });
   renderSkeletonGrid('grid-subs',4);
-  fetch('/api/yt/feed?q='+encodeURIComponent(subs[0])).then(function(r){return r.json();}).then(function(d){
+  apiFetch('/api/yt/feed?q='+encodeURIComponent(subs[0])).then(function(r){return r.json();}).then(function(d){
     renderGrid('grid-subs',(d&&d.items)||[],'No videos found for '+subs[0]);
   });
 }
@@ -3813,12 +4264,38 @@ function renderLibraryView(){
       b.addEventListener('click',function(){activePlaylistName=pl.name;renderLibraryView();saveAppState();});
       plBar.appendChild(b);
     });
+    if(googleAuth.connected){
+      var gb=el('button','chip'+(activePlaylistName==='__yt_lib__'?' active':''),'YouTube Account Library');
+      gb.addEventListener('click',function(){
+        activePlaylistName='__yt_lib__';
+        renderLibraryView();
+      });
+      plBar.appendChild(gb);
+    }
   }
 
   if(libTab==='history')renderGrid('grid-lib',lists.hist,'No watch history yet.');
   else if(libTab==='wl')renderGrid('grid-lib',lists.wl,'Watch Later is empty.');
-  else if(libTab==='liked')renderGrid('grid-lib',lists.liked,'No liked videos yet.');
-  else if(libTab==='playlists')renderGrid('grid-lib',lists.playlists,'Playlist "'+activePlaylistName+'" is empty.');
+  else if(libTab==='liked'){
+    if(googleAuth.connected&&!lists.liked.length){
+      renderSkeletonGrid('grid-lib',4);
+      apiFetch('/api/yt/google_feed?tab=liked').then(function(r){return r.json();}).then(function(d){
+        renderGrid('grid-lib',(d&&d.items)||[],'No liked videos yet.');
+      });
+      return;
+    }
+    renderGrid('grid-lib',lists.liked,'No liked videos yet.');
+  }else if(libTab==='playlists'){
+    if(googleAuth.connected&&activePlaylistName==='__yt_lib__'){
+      renderSkeletonGrid('grid-lib',4);
+      apiFetch('/api/yt/google_feed?tab=library').then(function(r){return r.json();}).then(function(d){
+        var ytItems=(d&&d.items)||[];
+        renderGrid('grid-lib',ytItems,'No synced YouTube playlist videos found.');
+      });
+      return;
+    }
+    renderGrid('grid-lib',lists.playlists,'Playlist "'+activePlaylistName+'" is empty.');
+  }
   else if(libTab==='dl-video')renderGrid('grid-lib',lists['dl-video'],'No offline videos saved yet.');
   else if(libTab==='dl-audio')renderGrid('grid-lib',lists['dl-audio'],'No offline audio tracks saved yet.');
   else renderGrid('grid-lib',lists.local,'No local video files scanned yet.');
@@ -3931,6 +4408,103 @@ function renderPersonalizedBanner(){
   }
 }
 
+function renderGoogleAuthUi(){
+  var linked=Boolean(googleAuth&&googleAuth.connected);
+  var nm=(googleAuth&&googleAuth.account_name)||'Google Account';
+  if(q('google-sync-status')){
+    q('google-sync-status').textContent=linked
+      ?('Connected: '+nm+' · Syncing your real YouTube Home, Subscriptions & Playlists')
+      :'Not connected · Sign in to sync YouTube Playlists, Subscriptions & Home feed';
+  }
+  if(q('btn-google-logout'))q('btn-google-logout').style.display=linked?'inline-flex':'none';
+  if(q('btn-subs-google'))q('btn-subs-google').textContent=linked?('Google: '+nm):'Sync Google Account';
+  if(q('btn-google-signin'))q('btn-google-signin').textContent=linked?'Re-sync Google':'Sign in with Google';
+  if(!authState.signed_in&&linked){
+    q('auth-ava').textContent=initials(nm);
+    q('auth-lbl').textContent=nm;
+    q('btn-auth').classList.add('signed');
+  }
+}
+
+function refreshGoogleAuthStatus(){
+  return apiFetch('/api/yt/google_status').then(function(r){return r.json();}).then(function(d){
+    googleAuth.connected=Boolean(d&&d.connected);
+    googleAuth.account_name=(d&&d.account_name)||'';
+    renderGoogleAuthUi();
+    return googleAuth;
+  }).catch(function(){return googleAuth;});
+}
+
+function submitGoogleCookieString(cookieStr){
+  var c=String(cookieStr||'').trim();
+  if(!c){showToast('Paste a YouTube cookie string first');return Promise.resolve(false);}
+  return apiFetch('/api/yt/google_auth',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({cookie:c})
+  }).then(function(r){return r.json();}).then(function(d){
+    if(!d||!d.ok){
+      showToast((d&&d.error)||'Could not verify YouTube SAPISID cookie');
+      return false;
+    }
+    googleAuth.connected=true;
+    googleAuth.account_name=d.account_name||'Google YouTube Account';
+    if(q('google-cookie-panel'))q('google-cookie-panel').style.display='none';
+    if(q('google-cookie-in'))q('google-cookie-in').value='';
+    if(q('modal-auth'))q('modal-auth').classList.remove('open');
+    renderGoogleAuthUi();
+    homeRefreshTick++;
+    loadPersonalizedHome({refresh:true});
+    if(curView==='subs')renderSubsView();
+    if(curView==='lib')renderLibraryView();
+    showToast('Google YouTube connected: '+googleAuth.account_name);
+    return true;
+  }).catch(function(){showToast('Failed to save Google session');return false;});
+}
+
+window.__ktOnGoogleCookieCaptured=function(cookieStr){
+  submitGoogleCookieString(cookieStr);
+};
+
+if(q('btn-google-signin'))q('btn-google-signin').addEventListener('click',function(){
+  if(window.KtAndroid&&typeof window.KtAndroid.openGoogleSignIn==='function'){
+    q('modal-auth').classList.remove('open');
+    window.KtAndroid.openGoogleSignIn();
+  }else if(q('google-cookie-panel')){
+    q('google-cookie-panel').style.display='flex';
+    if(q('google-cookie-in'))q('google-cookie-in').focus();
+    showToast('On Web/PC: paste your youtube.com Cookie header (with SAPISID) below');
+  }
+});
+if(q('btn-subs-google'))q('btn-subs-google').addEventListener('click',function(){
+  if(window.KtAndroid&&typeof window.KtAndroid.openGoogleSignIn==='function'&&!googleAuth.connected){
+    window.KtAndroid.openGoogleSignIn();
+  }else{
+    q('modal-auth').classList.add('open');
+  }
+});
+if(q('btn-google-cookie-toggle'))q('btn-google-cookie-toggle').addEventListener('click',function(){
+  var p=q('google-cookie-panel');
+  if(p)p.style.display=(p.style.display==='flex')?'none':'flex';
+});
+if(q('btn-google-cookie-save'))q('btn-google-cookie-save').addEventListener('click',function(){
+  submitGoogleCookieString(q('google-cookie-in')?q('google-cookie-in').value:'');
+});
+if(q('btn-google-logout'))q('btn-google-logout').addEventListener('click',function(){
+  apiFetch('/api/yt/google_auth',{method:'DELETE'}).then(function(){
+    try{if(window.KtAndroid&&window.KtAndroid.signOutGoogle)window.KtAndroid.signOutGoogle();}catch(e){}
+    googleAuth.connected=false;
+    googleAuth.account_name='';
+    renderAuthUi();
+    renderGoogleAuthUi();
+    homeRefreshTick++;
+    loadPersonalizedHome({refresh:true});
+    if(curView==='subs')renderSubsView();
+    if(curView==='lib')renderLibraryView();
+    showToast('Google YouTube disconnected');
+  }).catch(function(){});
+});
+
 function renderAuthUi(){
   var btn=q('btn-auth');
   var isSigned=Boolean(authState.signed_in&&authState.user);
@@ -3972,10 +4546,15 @@ function renderAuthUi(){
     pWrap.style.display='none';
   }
   renderPersonalizedBanner();
+  renderGoogleAuthUi();
 }
 
 function refreshAuthMe(loadHomeAfter,preserveHome){
-  return apiFetch('/api/auth/me').then(function(r){return r.json();}).then(function(d){
+  return Promise.all([
+    apiFetch('/api/auth/me').then(function(r){return r.json();}).catch(function(){return null;}),
+    refreshGoogleAuthStatus()
+  ]).then(function(res){
+    var d=res[0];
     if(d){
       authState=d;
       if(d.taste&&Array.isArray(d.taste.recent_queries)&&d.taste.recent_queries.length){
@@ -3988,18 +4567,18 @@ function refreshAuthMe(loadHomeAfter,preserveHome){
     renderAuthUi();
     if(loadHomeAfter&&!isSearchMode&&activeHomeCat==='all'){
       loadPersonalizedHome(preserveHome);
-    }else if(curView==='home'&&!isSearchMode&&activeHomeCat==='all'&&authState.taste&&authState.taste.has_history&&(!rawHomeVideos.length||(q('home-feed-hdr')&&q('home-feed-hdr').textContent.indexOf('Personalize')!==-1))){
+    }else if(curView==='home'&&!isSearchMode&&activeHomeCat==='all'&&(googleAuth.connected||(authState.taste&&authState.taste.has_history))&&(!rawHomeVideos.length||(q('home-feed-hdr')&&q('home-feed-hdr').textContent.indexOf('Personalize')!==-1))){
       loadPersonalizedHome();
     }
   }).catch(function(){
-    if(loadHomeAfter)loadFeed('trending tech documentary music 2026','Recommended Videos');
+    if(loadHomeAfter)loadFeed('__fresh_home__','Recommended Videos');
   });
 }
 
 function syncHomeLoadSentinel(){
   var sent=q('home-load-sentinel');
   var btn=q('btn-load-more-home');
-  var hasGate=authState.signed_in&&!(authState.taste&&authState.taste.has_history);
+  var hasGate=!googleAuth.connected&&authState.signed_in&&!(authState.taste&&authState.taste.has_history);
   if(sent)sent.style.display=(homeVideos.length&&searchFilter!=='archive'&&!hasGate)?'flex':'none';
   if(btn){
     btn.disabled=homeLoadingMore;
@@ -4012,19 +4591,19 @@ function loadPersonalizedHome(opts){
   q('search-filters').style.display=isSearchMode?'flex':'none';
   syncHomeShelvesVisibility();
   renderPersonalizedBanner();
-  if(authState.signed_in&&!(authState.taste&&authState.taste.has_history)){
+  if(!googleAuth.connected&&authState.signed_in&&!(authState.taste&&authState.taste.has_history)){
     rawHomeVideos=[];
     homeVideos=[];
     homeNextToken='';
     q('home-feed-hdr').textContent='Start Watching to Personalize';
     q('home-feed-cnt').textContent='0 recommendations yet';
-    renderGrid('grid-home',[],'No recommendations yet — search above or click a topic chip and watch a video to unlock your personal Telugu/genre recommendations.');
+    renderGrid('grid-home',[],'No recommendations yet — search above, link Google Sign-In, or watch a video to unlock personal recommendations.');
     syncHomeLoadSentinel();
     saveAppState();
     return;
   }
   apiFetch('/api/recommendations?mode=home&refresh='+homeRefreshTick).then(function(r){return r.json();}).then(function(d){
-    if(d&&d.personalized===false&&authState.signed_in){
+    if(d&&d.personalized===false&&authState.signed_in&&!googleAuth.connected){
       rawHomeVideos=[];
       homeVideos=[];
       homeNextToken='';
@@ -4072,7 +4651,8 @@ function loadFeed(queryTerm,hdrLabel,opts){
   homeFeedMode='feed';
   homeFeedQuery=queryTerm;
   homeNextToken='';
-  var url='/api/yt/feed?q='+encodeURIComponent(queryTerm)+'&refresh='+homeRefreshTick+(isSearchMode?'&track=1':'');
+  var rTick=(queryTerm==='__fresh_home__'||o.refresh)?homeRefreshTick:0;
+  var url='/api/yt/feed?q='+encodeURIComponent(queryTerm)+'&refresh='+rTick+(isSearchMode?'&track=1':'');
   apiFetch(url).then(function(r){return r.json();}).then(function(d){
     rawHomeVideos=(d&&d.items)||[];
     homeNextToken=(d&&d.next_token)||'';
@@ -4108,8 +4688,7 @@ function loadMoreHomeFeed(){
   });
 }
 
-if(q('btn-load-more-home'))q('btn-load-more-home').addEventListener('click',loadMoreHomeFeed);
-if(q('btn-home-refresh'))q('btn-home-refresh').addEventListener('click',function(){
+window.__ktRefreshHomeFeed=function(){
   homeRefreshTick++;
   if(isSearchMode&&q('q-in')&&q('q-in').value.trim()){
     loadFeed(q('q-in').value.trim(),'Search: "'+q('q-in').value.trim()+'"',{refresh:true});
@@ -4118,7 +4697,9 @@ if(q('btn-home-refresh'))q('btn-home-refresh').addEventListener('click',function
   }else{
     loadPersonalizedHome({refresh:true});
   }
-});
+};
+if(q('btn-load-more-home'))q('btn-load-more-home').addEventListener('click',loadMoreHomeFeed);
+if(q('btn-home-refresh'))q('btn-home-refresh').addEventListener('click',window.__ktRefreshHomeFeed);
 
 if(q('main-scroll')){
   q('main-scroll').addEventListener('scroll',function(){
@@ -4494,9 +5075,6 @@ function applyRestoredState(st){
     Array.prototype.forEach.call(document.querySelectorAll('[data-libtab]'),function(x){
       x.classList.toggle('active',x.getAttribute('data-libtab')===libTab);
     });
-  }
-  if(Array.isArray(st.homeVideos)&&st.homeVideos.length&&!rawHomeVideos.length&&!(authState.signed_in&&!(authState.taste&&authState.taste.has_history))){
-    rawHomeVideos=st.homeVideos;applyFeedFilters();
   }
   if(st.curWatch)curWatch=st.curWatch;
   if(st.view&&st.view!=='home'&&st.view!=='watch')setView(st.view,{skipPush:true});
