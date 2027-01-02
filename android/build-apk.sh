@@ -29,7 +29,17 @@ fi
 rm -rf "$BUILD_DIR/res.zip" "$BUILD_DIR/gen" "$BUILD_DIR/classes" "$BUILD_DIR/dex" "$BUILD_DIR/jni" "$BUILD_DIR/unaligned.apk" "$BUILD_DIR/aligned.apk"
 mkdir -p "$BUILD_DIR/gen" "$BUILD_DIR/classes" "$BUILD_DIR/dex" "$BUILD_DIR/jni"
 
-echo "[1/7] Compiling native Rust + JNI libraries (arm64-v8a, armeabi-v7a, x86_64)..."
+KORUS_CLI="${KORUS_CLI:-$(command -v korus || echo /opt/cargo/bin/korus)}"
+if [ -x "$KORUS_CLI" ] && [ -f "$REPO_DIR/app/kortube_native.kor" ]; then
+  echo "[0/7] Compiling Korus app/kortube_native.kor -> C99 AOT runtime..."
+  (cd "$REPO_DIR" && "$KORUS_CLI" compile app/kortube_native.kor --emit-c "$BUILD_DIR/kor_native.c")
+  rm -f "$REPO_DIR/kortube_native"
+else
+  echo "missing Korus compiler or app/kortube_native.kor" >&2
+  exit 1
+fi
+
+echo "[1/7] Compiling native Rust + Korus C99 + JNI libraries (arm64-v8a, armeabi-v7a, x86_64)..."
 build_jni_abi() {
   local abi="$1"
   local rust_target="$2"
@@ -38,7 +48,8 @@ build_jni_abi() {
   mkdir -p "$out_dir"
   (cd "$REPO_DIR" && AR="$NDK_BIN/llvm-ar" cargo build --release --locked --lib --target "$rust_target")
   "$NDK_BIN/$clang_bin" \
-    -shared -fPIC -O2 -Wl,--gc-sections \
+    -shared -fPIC -O2 -Wl,--gc-sections -Dmain=korus_cli_main \
+    "$BUILD_DIR/kor_native.c" \
     "$ROOT_DIR/cpp/kortube_jni.c" \
     "$REPO_DIR/target/$rust_target/release/libkortube.a" \
     -llog -ldl -lm \

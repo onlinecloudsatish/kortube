@@ -240,6 +240,211 @@ pub fn http_post_json_authed(url: &str, json_body: &str, cookie: &str, timeout_s
         .unwrap_or_default()
 }
 
+pub fn http_post_json_with_ua(
+    url: &str,
+    json_body: &str,
+    ua: &str,
+    cookie: &str,
+    timeout_secs: u32,
+) -> String {
+    let clean_cookie = sanitize_cookie_header(cookie);
+    let auth = build_sapisidhash_header(&clean_cookie).unwrap_or_default();
+    if NATIVE_ANDROID_MODE.load(Ordering::SeqCst) {
+        let sentinel = format!("__UA_POST_JSON__\n{ua}\n{clean_cookie}\n{auth}\n{json_body}");
+        return http_get_str(url, &sentinel, timeout_secs);
+    }
+    let t_s = timeout_secs.max(2).to_string();
+    let mut cmd = std::process::Command::new("curl");
+    let mut args: Vec<String> = vec![
+        "-sSLf".into(),
+        "-m".into(),
+        t_s,
+        "-X".into(),
+        "POST".into(),
+        "-H".into(),
+        "Content-Type: application/json".into(),
+        "-H".into(),
+        "Origin: https://www.youtube.com".into(),
+        "-A".into(),
+        ua.to_string(),
+    ];
+    if !clean_cookie.is_empty() && !auth.is_empty() {
+        args.push("-H".into());
+        args.push("X-Goog-AuthUser: 0".into());
+        args.push("-H".into());
+        args.push(format!("Cookie: {clean_cookie}"));
+        args.push("-H".into());
+        args.push(format!("Authorization: {auth}"));
+    }
+    args.push("--data-raw".into());
+    args.push(json_body.into());
+    args.push(url.into());
+    cmd.args(args);
+    cmd.output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+pub struct YtDirectStream {
+    pub url: String,
+    pub audio_url: String,
+    pub hls_url: String,
+    pub quality: String,
+    pub ua: String,
+    pub duration_ms: String,
+    pub source: String,
+}
+
+fn extract_json_u64_after(win: &str, key: &str) -> u64 {
+    let pat = format!("\"{key}\":");
+    let Some(p) = win.find(&pat) else { return 0 };
+    let rest = win[p + pat.len()..].trim_start();
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().unwrap_or(0)
+}
+
+pub fn parse_yt_player_streams(raw: &str, ua: &str, source: &str) -> Option<YtDirectStream> {
+    let sd_pos = raw.find("\"streamingData\":{")?;
+    let sd = &raw[sd_pos..];
+    let hls_url = extract_json_field_after(safe_prefix(sd, 64000), "\"streamingData\":", "hlsManifestUrl");
+    let dur_ms = extract_json_field_after(safe_prefix(sd, 32000), "\"videoDetails\":", "lengthSeconds");
+    let approx_ms = extract_json_field_after(safe_prefix(sd, 8000), "\"streamingData\":", "approxDurationMs");
+    let duration_ms = if !approx_ms.is_empty() {
+        approx_ms
+    } else if let Ok(sec) = dur_ms.parse::<u64>() {
+        (sec * 1000).to_string()
+    } else {
+        "0".into()
+    };
+
+    let adap_start = sd.find("\"adaptiveFormats\":[").unwrap_or(sd.len());
+    let formats_slice = &sd[..adap_start];
+    let mut best_video_url = String::new();
+    let mut best_quality = String::new();
+    let mut best_height = 0u64;
+
+    let mut rest = formats_slice;
+    while let Some(pos) = rest.find("\"itag\":") {
+        let item = &rest[pos..];
+        let end_off = item.find("},").unwrap_or_else(|| item.len().min(2600));
+        let win = safe_prefix(item, end_off + 2);
+        let url_val = extract_json_field_after(win, "\"itag\":", "url");
+        let mime = extract_json_field_after(win, "\"itag\":", "mimeType");
+        let qlabel = extract_json_field_after(win, "\"itag\":", "qualityLabel");
+        let h = extract_json_u64_after(win, "height");
+        if url_val.starts_with("https://") && mime.contains("video/mp4") && h >= best_height {
+            best_height = h;
+            best_video_url = url_val;
+            best_quality = if qlabel.is_empty() { format!("{h}p") } else { qlabel };
+        }
+        if pos + 7 >= rest.len() { break; }
+        rest = &rest[pos + 7..];
+    }
+
+    let mut best_audio_url = String::new();
+    let mut best_bitrate = 0u64;
+    if adap_start < sd.len() {
+        let mut arest = &sd[adap_start..];
+        while let Some(pos) = arest.find("\"itag\":") {
+            let item = &arest[pos..];
+            let end_off = item.find("},").unwrap_or_else(|| item.len().min(2600));
+            let win = safe_prefix(item, end_off + 2);
+            let url_val = extract_json_field_after(win, "\"itag\":", "url");
+            let mime = extract_json_field_after(win, "\"itag\":", "mimeType");
+            let br = extract_json_u64_after(win, "bitrate");
+            if url_val.starts_with("https://") && mime.contains("audio/mp4") && br >= best_bitrate {
+                best_bitrate = br;
+                best_audio_url = url_val;
+            } else if best_video_url.is_empty() && hls_url.is_empty() && url_val.starts_with("https://") && mime.contains("video/mp4") {
+                let h = extract_json_u64_after(win, "height");
+                if h >= 360 {
+                    best_video_url = url_val;
+                    best_quality = format!("{h}p");
+                }
+            }
+            if pos + 7 >= arest.len() { break; }
+            arest = &arest[pos + 7..];
+        }
+    }
+
+    if best_video_url.is_empty() && hls_url.is_empty() && best_audio_url.is_empty() {
+        return None;
+    }
+    Some(YtDirectStream {
+        url: best_video_url,
+        audio_url: best_audio_url,
+        hls_url,
+        quality: if best_quality.is_empty() { "HD".into() } else { best_quality },
+        ua: ua.to_string(),
+        duration_ms,
+        source: source.to_string(),
+    })
+}
+
+pub fn fetch_yt_direct_stream(video_id: &str, yt_cookie: &str) -> Option<YtDirectStream> {
+    if !is_valid_yt_id(video_id) {
+        return None;
+    }
+    let vr_ua = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+    let vr_body = format!(
+        "{{\"context\":{{\"client\":{{\"clientName\":\"ANDROID_VR\",\"clientVersion\":\"1.61.48\",\"deviceMake\":\"Oculus\",\"deviceModel\":\"Quest 3\",\"osName\":\"Android\",\"osVersion\":\"12L\",\"hl\":\"en\",\"gl\":\"IN\"}}}},\"videoId\":\"{}\",\"contentCheckOk\":true,\"racyCheckOk\":true}}",
+        json_esc(video_id)
+    );
+    let raw_vr = http_post_json_with_ua(
+        "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        &vr_body,
+        vr_ua,
+        yt_cookie,
+        10,
+    );
+    if !raw_vr.is_empty() {
+        if let Some(st) = parse_yt_player_streams(&raw_vr, vr_ua, "android_vr") {
+            return Some(st);
+        }
+    }
+
+    let ios_ua = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+    let ios_body = format!(
+        "{{\"context\":{{\"client\":{{\"clientName\":\"IOS\",\"clientVersion\":\"20.10.4\",\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\",\"osName\":\"iPhone\",\"osVersion\":\"18.3.2.22D82\",\"hl\":\"en\",\"gl\":\"IN\"}}}},\"videoId\":\"{}\",\"contentCheckOk\":true,\"racyCheckOk\":true}}",
+        json_esc(video_id)
+    );
+    let raw_ios = http_post_json_with_ua(
+        "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        &ios_body,
+        ios_ua,
+        yt_cookie,
+        10,
+    );
+    if !raw_ios.is_empty() {
+        if let Some(st) = parse_yt_player_streams(&raw_ios, ios_ua, "ios") {
+            return Some(st);
+        }
+    }
+
+    if !yt_cookie.trim().is_empty() {
+        let web_ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+        let web_body = format!(
+            "{{\"context\":{{\"client\":{{\"clientName\":\"MWEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}}}},\"videoId\":\"{}\",\"contentCheckOk\":true,\"racyCheckOk\":true}}",
+            json_esc(video_id)
+        );
+        let raw_mweb = http_post_json_with_ua(
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            &web_body,
+            web_ua,
+            yt_cookie,
+            10,
+        );
+        if !raw_mweb.is_empty() {
+            if let Some(st) = parse_yt_player_streams(&raw_mweb, web_ua, "mweb_authed") {
+                return Some(st);
+            }
+        }
+    }
+    None
+}
+
 fn is_safe_remote_media_url(u: &str) -> bool {
     let rest = if let Some(r) = u.strip_prefix("https://") {
         r
@@ -1154,9 +1359,7 @@ pub fn serve_http_ui_with_shutdown(
     let listener = TcpListener::bind(listen_addr)
         .map_err(|e| format!("kortube ui bind `{listen_addr}` failed: {e}"))?;
     let _ = listener.set_nonblocking(true);
-    let mut local_port = 7900u16;
     if let Ok(local) = listener.local_addr() {
-        local_port = local.port();
         let s = local.to_string();
         if let Some(slot) = on_listen {
             *slot.lock().unwrap() = Some(s.clone());
@@ -1962,6 +2165,41 @@ pub fn serve_http_ui_with_shutdown(
                                 pls_json.join(",")
                             ),
                         );
+                    } else if method == "GET" && path_only == "/api/yt/stream" {
+                        let qm = parse_form_kv(query_str);
+                        let vid = qm.get("v").map(|s| s.trim()).unwrap_or("");
+                        if !is_valid_yt_id(vid) {
+                            write_resp(&mut stream, "400 Bad Request", "application/json", "{\"ok\":false,\"fallback\":\"embed\"}");
+                            return;
+                        }
+                        let yt_cookie = fs::read_to_string(user_dir.join("yt_google_cookie.txt"))
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string();
+                        match fetch_yt_direct_stream(vid, &yt_cookie) {
+                            Some(st) => {
+                                let out = format!(
+                                    "{{\"ok\":true,\"video_id\":\"{}\",\"url\":\"{}\",\"audio_url\":\"{}\",\"hls_url\":\"{}\",\"quality\":\"{}\",\"ua\":\"{}\",\"duration_ms\":\"{}\",\"source\":\"{}\"}}",
+                                    json_esc(vid),
+                                    json_esc(&st.url),
+                                    json_esc(&st.audio_url),
+                                    json_esc(&st.hls_url),
+                                    json_esc(&st.quality),
+                                    json_esc(&st.ua),
+                                    json_esc(&st.duration_ms),
+                                    json_esc(&st.source)
+                                );
+                                write_resp(&mut stream, "200 OK", "application/json", &out);
+                            }
+                            None => {
+                                write_resp(
+                                    &mut stream,
+                                    "200 OK",
+                                    "application/json",
+                                    &format!("{{\"ok\":false,\"fallback\":\"embed\",\"video_id\":\"{}\",\"url\":\"\"}}", json_esc(vid)),
+                                );
+                            }
+                        }
                     } else if method == "GET" && path_only == "/api/archive/videos" {
                         let qm = parse_form_kv(query_str);
                         let term = qm.get("q").map(|s| s.as_str()).unwrap_or("blender animation");

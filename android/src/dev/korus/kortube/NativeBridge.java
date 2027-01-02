@@ -33,6 +33,12 @@ public final class NativeBridge {
 
     public static native String nativeVerifyWal(String wsDir);
 
+    public static native int nativeKorNextPinchMode(int curFs, int curZoom, int scalePct);
+
+    public static native int nativeKorClampPct(int pct);
+
+    public static native int nativeKorIsValidYtCookie(String cookie);
+
     // Called from native Rust HTTP engine via JNI for TLS/HTTPS fetches using Android's system TLS stack.
     public static byte[] httpGetBytes(String urlStr, String referer) {
         if (urlStr == null || urlStr.isEmpty()) return null;
@@ -43,7 +49,31 @@ public final class NativeBridge {
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(20000);
             conn.setInstanceFollowRedirects(true);
-            if (referer != null && referer.startsWith("__AUTH_POST_JSON__\n")) {
+            if (referer != null && referer.startsWith("__UA_POST_JSON__\n")) {
+                String rest = referer.substring("__UA_POST_JSON__\n".length());
+                int p1 = rest.indexOf('\n');
+                int p2 = p1 >= 0 ? rest.indexOf('\n', p1 + 1) : -1;
+                int p3 = p2 >= 0 ? rest.indexOf('\n', p2 + 1) : -1;
+                if (p1 >= 0 && p2 > p1 && p3 > p2) {
+                    String ua = rest.substring(0, p1);
+                    String cookie = rest.substring(p1 + 1, p2);
+                    String auth = rest.substring(p2 + 1, p3);
+                    String jsonBody = rest.substring(p3 + 1);
+                    conn.setRequestMethod("POST");
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/json");
+                    conn.setRequestProperty("Origin", "https://www.youtube.com");
+                    if (!cookie.isEmpty()) {
+                        conn.setRequestProperty("X-Goog-AuthUser", "0");
+                        conn.setRequestProperty("Cookie", cookie);
+                    }
+                    if (!auth.isEmpty()) conn.setRequestProperty("Authorization", auth);
+                    conn.setRequestProperty("User-Agent", ua.isEmpty() ? "Mozilla/5.0" : ua);
+                    try (java.io.OutputStream os = conn.getOutputStream()) {
+                        os.write(jsonBody.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    }
+                }
+            } else if (referer != null && referer.startsWith("__AUTH_POST_JSON__\n")) {
                 String rest = referer.substring("__AUTH_POST_JSON__\n".length());
                 int p1 = rest.indexOf('\n');
                 int p2 = p1 >= 0 ? rest.indexOf('\n', p1 + 1) : -1;

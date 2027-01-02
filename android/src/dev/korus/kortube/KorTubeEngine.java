@@ -897,6 +897,14 @@ public class KorTubeEngine {
                 writeResp(rawOut, "200 OK", "application/json",
                         "{\"connected\":true,\"tab\":\"" + jsonEsc(tab) + "\",\"next_token\":\"" + jsonEsc(res.nextToken)
                                 + "\",\"items\":[" + cardsToJsonArray(res.items) + "],\"playlists\":[" + plsArr + "]}");
+            } else if ("GET".equals(method) && "/api/yt/stream".equals(pathOnly)) {
+                Map<String, String> qm = parseFormKv(queryStr);
+                String vid = qm.getOrDefault("v", "").trim();
+                if (!isYtId(vid)) {
+                    writeResp(rawOut, "400 Bad Request", "application/json", "{\"ok\":false,\"fallback\":\"embed\"}");
+                } else {
+                    writeResp(rawOut, "200 OK", "application/json", fetchYtDirectStreamJson(vid, store));
+                }
             } else if ("GET".equals(method) && "/api/archive/videos".equals(pathOnly)) {
                 Map<String, String> qm = parseFormKv(queryStr);
                 String term = qm.getOrDefault("q", "blender animation");
@@ -1672,6 +1680,17 @@ public class KorTubeEngine {
 
     private static String httpPostJsonWithHeaders(
             String urlStr, String jsonBody, String cookie, String authHeader, int timeoutMs) {
+        return httpPostJsonWithUa(
+                urlStr,
+                jsonBody,
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                cookie,
+                authHeader,
+                timeoutMs);
+    }
+
+    private static String httpPostJsonWithUa(
+            String urlStr, String jsonBody, String ua, String cookie, String authHeader, int timeoutMs) {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(urlStr);
@@ -1691,8 +1710,7 @@ public class KorTubeEngine {
             if (authHeader != null && !authHeader.isEmpty()) {
                 conn.setRequestProperty("Authorization", authHeader);
             }
-            conn.setRequestProperty("User-Agent",
-                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+            conn.setRequestProperty("User-Agent", (ua != null && !ua.isEmpty()) ? ua : "Mozilla/5.0");
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(jsonBody.getBytes(StandardCharsets.UTF_8));
             }
@@ -1713,6 +1731,116 @@ public class KorTubeEngine {
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    private static long extractJsonLongAfter(String win, String key) {
+        String pat = "\"" + key + "\":";
+        int p = win.indexOf(pat);
+        if (p < 0) return 0L;
+        int i = p + pat.length();
+        while (i < win.length() && Character.isWhitespace(win.charAt(i))) i++;
+        int start = i;
+        while (i < win.length() && Character.isDigit(win.charAt(i))) i++;
+        if (i <= start) return 0L;
+        return parseLongSafe(win.substring(start, i), 0L);
+    }
+
+    private static String parseYtPlayerStreamsJson(String videoId, String raw, String ua, String source) {
+        if (raw == null || raw.isEmpty()) return null;
+        int sdPos = raw.indexOf("\"streamingData\":{");
+        if (sdPos < 0) return null;
+        String sd = raw.substring(sdPos);
+        String hlsUrl = extractJsonFieldAfter(sd.substring(0, Math.min(sd.length(), 64000)), "\"streamingData\":", "hlsManifestUrl");
+        String approxMs = extractJsonFieldAfter(sd.substring(0, Math.min(sd.length(), 8000)), "\"streamingData\":", "approxDurationMs");
+        int adapStart = sd.indexOf("\"adaptiveFormats\":[");
+        String formatsSlice = adapStart >= 0 ? sd.substring(0, adapStart) : sd;
+
+        String bestVideoUrl = "";
+        String bestQuality = "";
+        long bestHeight = 0L;
+        int idx = 0;
+        while (true) {
+            int p = formatsSlice.indexOf("\"itag\":", idx);
+            if (p < 0) break;
+            int endOff = formatsSlice.indexOf("},", p);
+            String win = formatsSlice.substring(p, endOff > p ? Math.min(endOff + 2, formatsSlice.length()) : Math.min(formatsSlice.length(), p + 2600));
+            String urlVal = extractJsonFieldAfter(win, "\"itag\":", "url");
+            String mime = extractJsonFieldAfter(win, "\"itag\":", "mimeType");
+            String qlabel = extractJsonFieldAfter(win, "\"itag\":", "qualityLabel");
+            long h = extractJsonLongAfter(win, "height");
+            if (urlVal.startsWith("https://") && mime.contains("video/mp4") && h >= bestHeight) {
+                bestHeight = h;
+                bestVideoUrl = urlVal;
+                bestQuality = !qlabel.isEmpty() ? qlabel : (h + "p");
+            }
+            idx = p + 7;
+        }
+
+        String bestAudioUrl = "";
+        long bestBitrate = 0L;
+        if (adapStart >= 0) {
+            String arest = sd.substring(adapStart);
+            int aidx = 0;
+            while (true) {
+                int p = arest.indexOf("\"itag\":", aidx);
+                if (p < 0) break;
+                int endOff = arest.indexOf("},", p);
+                String win = arest.substring(p, endOff > p ? Math.min(endOff + 2, arest.length()) : Math.min(arest.length(), p + 2600));
+                String urlVal = extractJsonFieldAfter(win, "\"itag\":", "url");
+                String mime = extractJsonFieldAfter(win, "\"itag\":", "mimeType");
+                long br = extractJsonLongAfter(win, "bitrate");
+                if (urlVal.startsWith("https://") && mime.contains("audio/mp4") && br >= bestBitrate) {
+                    bestBitrate = br;
+                    bestAudioUrl = urlVal;
+                }
+                if (bestVideoUrl.isEmpty() && hlsUrl.isEmpty() && urlVal.startsWith("https://") && mime.contains("video/mp4")) {
+                    long h = extractJsonLongAfter(win, "height");
+                    if (h >= 360) {
+                        bestVideoUrl = urlVal;
+                        bestQuality = h + "p";
+                    }
+                }
+                aidx = p + 7;
+            }
+        }
+        if (bestVideoUrl.isEmpty() && hlsUrl.isEmpty() && bestAudioUrl.isEmpty()) return null;
+        return "{\"ok\":true,\"video_id\":\"" + jsonEsc(videoId)
+                + "\",\"url\":\"" + jsonEsc(bestVideoUrl)
+                + "\",\"audio_url\":\"" + jsonEsc(bestAudioUrl)
+                + "\",\"hls_url\":\"" + jsonEsc(hlsUrl)
+                + "\",\"quality\":\"" + jsonEsc(bestQuality.isEmpty() ? "HD" : bestQuality)
+                + "\",\"ua\":\"" + jsonEsc(ua)
+                + "\",\"duration_ms\":\"" + jsonEsc(approxMs.isEmpty() ? "0" : approxMs)
+                + "\",\"source\":\"" + jsonEsc(source) + "\"}";
+    }
+
+    private static String fetchYtDirectStreamJson(String videoId, ProfileStore store) {
+        String ytCookie = readGoogleCookie(store);
+        String auth = "";
+        if (!ytCookie.isEmpty()) {
+            String sap = extractSapisid(ytCookie);
+            if (!sap.isEmpty()) {
+                long now = System.currentTimeMillis() / 1000L;
+                auth = "SAPISIDHASH " + now + "_" + sha1Hex(now + " " + sap + " https://www.youtube.com");
+            }
+        }
+        String vrUa = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+        String vrBody = "{\"context\":{\"client\":{\"clientName\":\"ANDROID_VR\",\"clientVersion\":\"1.61.48\",\"deviceMake\":\"Oculus\",\"deviceModel\":\"Quest 3\",\"osName\":\"Android\",\"osVersion\":\"12L\",\"hl\":\"en\",\"gl\":\"IN\"}},\"videoId\":\"" + jsonEsc(videoId) + "\",\"contentCheckOk\":true,\"racyCheckOk\":true}";
+        String res = parseYtPlayerStreamsJson(videoId, httpPostJsonWithUa("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", vrBody, vrUa, ytCookie, auth, 10000), vrUa, "android_vr");
+        if (res != null) return res;
+
+        String iosUa = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+        String iosBody = "{\"context\":{\"client\":{\"clientName\":\"IOS\",\"clientVersion\":\"20.10.4\",\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\",\"osName\":\"iPhone\",\"osVersion\":\"18.3.2.22D82\",\"hl\":\"en\",\"gl\":\"IN\"}},\"videoId\":\"" + jsonEsc(videoId) + "\",\"contentCheckOk\":true,\"racyCheckOk\":true}";
+        res = parseYtPlayerStreamsJson(videoId, httpPostJsonWithUa("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", iosBody, iosUa, ytCookie, auth, 10000), iosUa, "ios");
+        if (res != null) return res;
+
+        if (!ytCookie.isEmpty()) {
+            String mwebUa = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+            String mwebBody = "{\"context\":{\"client\":{\"clientName\":\"MWEB\",\"clientVersion\":\"2.20261201.01.00\",\"hl\":\"en\",\"gl\":\"IN\"}},\"videoId\":\"" + jsonEsc(videoId) + "\",\"contentCheckOk\":true,\"racyCheckOk\":true}";
+            res = parseYtPlayerStreamsJson(videoId, httpPostJsonWithUa("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", mwebBody, mwebUa, ytCookie, auth, 10000), mwebUa, "mweb_authed");
+            if (res != null) return res;
+        }
+        return "{\"ok\":false,\"fallback\":\"embed\",\"video_id\":\"" + jsonEsc(videoId) + "\",\"url\":\"\"}";
     }
 
     private static String sha1Hex(String s) {

@@ -10,6 +10,9 @@ extern void kortube_register_http_cb(kortube_http_fetch_fn fetch_fn, kortube_htt
 extern int32_t kortube_start_server(const char* ws_dir, const char* listen_addr);
 extern void kortube_stop_server(int32_t port);
 extern int32_t kortube_verify_wal(const char* ws_dir, char* out_buf, size_t cap);
+extern long long kt_next_pinch_mode(long long cur_fs, long long cur_zoom, long long scale_pct);
+extern long long kt_clamp_pct(long long v);
+extern long long kt_is_valid_yt_cookie(const char* cookie);
 
 static JavaVM* g_vm = NULL;
 static jclass g_bridge_cls = NULL;
@@ -114,4 +117,31 @@ Java_dev_korus_kortube_NativeBridge_nativeVerifyWal(
     kortube_verify_wal(ws, buf, sizeof(buf));
     (*env)->ReleaseStringUTFChars(env, jws, ws);
     return (*env)->NewStringUTF(env, buf);
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_korus_kortube_NativeBridge_nativeKorNextPinchMode(
+    JNIEnv* env, jclass cls, jint curFs, jint curZoom, jint scalePct) {
+    (void)env;
+    (void)cls;
+    return (jint)kt_next_pinch_mode((long long)curFs, (long long)curZoom, (long long)scalePct);
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_korus_kortube_NativeBridge_nativeKorClampPct(
+    JNIEnv* env, jclass cls, jint pct) {
+    (void)env;
+    (void)cls;
+    return (jint)kt_clamp_pct((long long)pct);
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_korus_kortube_NativeBridge_nativeKorIsValidYtCookie(
+    JNIEnv* env, jclass cls, jstring jcookie) {
+    (void)cls;
+    if (!jcookie) return 0;
+    const char* c = (*env)->GetStringUTFChars(env, jcookie, NULL);
+    long long ok = kt_is_valid_yt_cookie(c ? c : "");
+    (*env)->ReleaseStringUTFChars(env, jcookie, c);
+    return (jint)ok;
 }

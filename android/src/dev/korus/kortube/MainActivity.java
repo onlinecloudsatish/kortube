@@ -64,6 +64,7 @@ public class MainActivity extends Activity {
     private WebChromeClient.CustomViewCallback customViewCallback;
     private FrameLayout googleLoginContainer;
     private WebView googleLoginWebView;
+    private NativePlayerView nativePlayerView;
 
     private KorTubeEngine engine;
     private boolean usingNativeRust = false;
@@ -159,6 +160,93 @@ public class MainActivity extends Activity {
         }
 
         @android.webkit.JavascriptInterface
+        public boolean isNativeStreamSupported() {
+            return true;
+        }
+
+        @android.webkit.JavascriptInterface
+        public void playNativeStream(String url, String ua, float speed, int startSec) {
+            runOnUiThread(() -> {
+                ensureNativePlayerView();
+                playingAudio = true;
+                updateKeepScreenOnFlag();
+                nativePlayerView.startStream(url, ua, speed, startSec);
+            });
+        }
+
+        @android.webkit.JavascriptInterface
+        public void stopNativeStream() {
+            runOnUiThread(() -> {
+                if (nativePlayerView != null) {
+                    nativePlayerView.stop();
+                    nativePlayerView.setVisibility(View.GONE);
+                }
+                playingAudio = false;
+                updateKeepScreenOnFlag();
+            });
+        }
+
+        @android.webkit.JavascriptInterface
+        public void setNativeBounds(float leftCss, float topCss, float wCss, float hCss, boolean visible, boolean fs, boolean mini) {
+            runOnUiThread(() -> {
+                if (nativePlayerView == null) return;
+                boolean inPip = Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode();
+                if (!visible && !inPip && !fs) {
+                    nativePlayerView.setVisibility(View.GONE);
+                    return;
+                }
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) nativePlayerView.getLayoutParams();
+                if (fs || inPip) {
+                    lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                    lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                    lp.leftMargin = 0;
+                    lp.topMargin = 0;
+                } else {
+                    float d = getResources().getDisplayMetrics().density;
+                    lp.width = Math.max(1, Math.round(wCss * d));
+                    lp.height = Math.max(1, Math.round(hCss * d));
+                    lp.leftMargin = Math.round(leftCss * d);
+                    lp.topMargin = Math.round(topCss * d);
+                }
+                nativePlayerView.setLayoutParams(lp);
+                nativePlayerView.setFullscreenState(fs);
+                nativePlayerView.setMiniMode(mini || inPip);
+                nativePlayerView.setVisibility(View.VISIBLE);
+                if (googleLoginContainer != null) {
+                    googleLoginContainer.bringToFront();
+                }
+            });
+        }
+
+        @android.webkit.JavascriptInterface
+        public void seekNativeSec(int sec) {
+            runOnUiThread(() -> {
+                if (nativePlayerView != null) nativePlayerView.seekToSec(sec);
+            });
+        }
+
+        @android.webkit.JavascriptInterface
+        public void toggleNativePlay(boolean play) {
+            runOnUiThread(() -> {
+                if (nativePlayerView != null) nativePlayerView.setPlaying(play);
+            });
+        }
+
+        @android.webkit.JavascriptInterface
+        public void setNativeSpeed(float spd) {
+            runOnUiThread(() -> {
+                if (nativePlayerView != null) nativePlayerView.setPlaybackSpeed(spd);
+            });
+        }
+
+        @android.webkit.JavascriptInterface
+        public void setNativeZoomFill(boolean fill) {
+            runOnUiThread(() -> {
+                if (nativePlayerView != null) nativePlayerView.setZoomToFill(fill);
+            });
+        }
+
+        @android.webkit.JavascriptInterface
         public void openGoogleSignIn() {
             runOnUiThread(() -> showGoogleSignInOverlay());
         }
@@ -179,8 +267,119 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void ensureNativePlayerView() {
+        if (nativePlayerView != null) return;
+        nativePlayerView = new NativePlayerView(this, new NativePlayerView.Listener() {
+            @Override
+            public void onPlaybackState(boolean playing, int posSec, int durSec) {
+                playingAudio = playing;
+                updateKeepScreenOnFlag();
+                if (webView != null) {
+                    final String js = String.format(java.util.Locale.US,
+                            "window.__ktOnNativeState&&window.__ktOnNativeState(%s,%d,%d);",
+                            playing ? "true" : "false", posSec, durSec);
+                    webView.post(() -> {
+                        if (webView != null) webView.evaluateJavascript(js, null);
+                    });
+                }
+            }
+
+            @Override
+            public void onCompleted() {
+                if (webView != null) {
+                    webView.post(() -> {
+                        if (webView != null) webView.evaluateJavascript("window.__ktOnNativeComplete&&window.__ktOnNativeComplete();", null);
+                    });
+                }
+            }
+
+            @Override
+            public void onErrorFallback(String reason) {
+                playingAudio = false;
+                updateKeepScreenOnFlag();
+                if (nativePlayerView != null) {
+                    nativePlayerView.setVisibility(View.GONE);
+                }
+                if (webView != null) {
+                    final String qReason = JSONObject.quote(reason != null ? reason : "error");
+                    webView.post(() -> {
+                        if (webView != null) webView.evaluateJavascript("window.__ktOnNativeFallback&&window.__ktOnNativeFallback(" + qReason + ");", null);
+                    });
+                }
+            }
+
+            @Override
+            public void onToggleFullscreen(boolean fs) {
+                setAppFullscreen(fs);
+                if (webView != null) {
+                    final String js = "window.__ktSetFullscreenUi&&window.__ktSetFullscreenUi(" + (fs ? "true" : "false") + ");";
+                    webView.post(() -> {
+                        if (webView != null) webView.evaluateJavascript(js, null);
+                    });
+                }
+            }
+
+            @Override
+            public void onMinimizeToMini() {
+                if (webView != null) {
+                    webView.post(() -> {
+                        if (webView != null) webView.evaluateJavascript("window.__ktOnNativeMinimize&&window.__ktOnNativeMinimize();", null);
+                    });
+                }
+            }
+
+            @Override
+            public float getBrightness() {
+                try {
+                    float b = getWindow().getAttributes().screenBrightness;
+                    return b > 0f ? b : 0.65f;
+                } catch (Throwable ignored) {
+                    return 0.65f;
+                }
+            }
+
+            @Override
+            public void setBrightness(float level) {
+                try {
+                    WindowManager.LayoutParams lp = getWindow().getAttributes();
+                    lp.screenBrightness = Math.max(0.05f, Math.min(1.0f, level));
+                    getWindow().setAttributes(lp);
+                } catch (Throwable ignored) {}
+            }
+
+            @Override
+            public int adjustVolume(int deltaPct) {
+                try {
+                    AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                    if (am == null) return 50;
+                    int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                    if (max <= 0) return 50;
+                    int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                    int curPct = Math.round((cur * 100f) / max);
+                    int nextPct = Math.max(0, Math.min(100, curPct + deltaPct));
+                    int nextIdx = Math.round((nextPct * max) / 100f);
+                    if (nextIdx == cur && deltaPct != 0) {
+                        nextIdx = Math.max(0, Math.min(max, cur + (deltaPct > 0 ? 1 : -1)));
+                        nextPct = Math.round((nextIdx * 100f) / max);
+                    }
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, nextIdx, 0);
+                    return nextPct;
+                } catch (Throwable ignored) {
+                    return 50;
+                }
+            }
+        });
+        nativePlayerView.setVisibility(View.GONE);
+        rootLayout.addView(nativePlayerView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (googleLoginContainer != null) {
+            googleLoginContainer.bringToFront();
+        }
+    }
+
     private void updateKeepScreenOnFlag() {
-        boolean keepOn = playingAudio || appFullscreen || customVideoView != null;
+        boolean nativeActive = nativePlayerView != null && nativePlayerView.isPlayingNow();
+        boolean keepOn = playingAudio || nativeActive || appFullscreen || customVideoView != null;
         try {
             if (keepOn) {
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -189,6 +388,9 @@ public class MainActivity extends Activity {
             }
             if (webView != null) {
                 webView.setKeepScreenOn(keepOn);
+            }
+            if (nativePlayerView != null) {
+                nativePlayerView.setKeepScreenOn(keepOn);
             }
         } catch (Throwable ignored) {}
     }
@@ -381,6 +583,9 @@ public class MainActivity extends Activity {
             getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
         }
         updateKeepScreenOnFlag();
+        if (nativePlayerView != null) {
+            nativePlayerView.setFullscreenState(on);
+        }
         if (rootLayout != null) {
             rootLayout.requestApplyInsets();
         }
@@ -602,7 +807,10 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (ev != null && googleLoginContainer == null && webView != null) {
+        boolean nativeVisible = nativePlayerView != null && nativePlayerView.getVisibility() == View.VISIBLE;
+        if (nativeVisible) {
+            pinchTracking = false;
+        } else if (ev != null && googleLoginContainer == null && webView != null) {
             int action = ev.getActionMasked();
             int count = ev.getPointerCount();
             if (count >= 2) {
@@ -917,6 +1125,20 @@ public class MainActivity extends Activity {
     @Override
     public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        if (nativePlayerView != null && nativePlayerView.getVisibility() == View.VISIBLE) {
+            nativePlayerView.post(() -> {
+                if (nativePlayerView == null) return;
+                if (isInPictureInPictureMode) {
+                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+                    lp.leftMargin = 0;
+                    lp.topMargin = 0;
+                    nativePlayerView.setLayoutParams(lp);
+                    nativePlayerView.setFullscreenState(false);
+                    nativePlayerView.setMiniMode(true);
+                }
+            });
+        }
         if (webView != null) {
             final String js = "window.__ktSetPipUi && window.__ktSetPipUi(" + isInPictureInPictureMode + ");";
             webView.post(() -> webView.evaluateJavascript(js, null));
@@ -929,6 +1151,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         closeGoogleSignInOverlay();
+        if (nativePlayerView != null) {
+            try {
+                nativePlayerView.stop();
+                if (rootLayout != null) rootLayout.removeView(nativePlayerView);
+            } catch (Throwable ignored) {}
+            nativePlayerView = null;
+        }
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
             try {
                 getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);

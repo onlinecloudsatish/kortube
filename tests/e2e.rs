@@ -410,3 +410,31 @@ fn e2e_kortube_v040_google_sapisidhash_and_fresh_auto() {
     let _ = child.wait();
     let _ = fs::remove_dir_all(&ws);
 }
+
+#[test]
+fn e2e_kortube_v050_direct_stream_parser() {
+    let ok_json = r#"{"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"test123","lengthSeconds":"213"},"streamingData":{"hlsManifestUrl":"https://manifest.googlevideo.com/api/manifest/hls_variant/test.m3u8","formats":[{"itag":18,"mimeType":"video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"","url":"https://rr1---sn.googlevideo.com/videoplayback?itag=18","qualityLabel":"360p","approxDurationMs":"213000"},{"itag":22,"mimeType":"video/mp4; codecs=\"avc1.64001F, mp4a.40.2\"","url":"https://rr1---sn.googlevideo.com/videoplayback?itag=22","qualityLabel":"720p","approxDurationMs":"213000"}]}}"#;
+    let parsed = kortube::server::parse_yt_player_streams(ok_json, "QuestUA/1.0", "ANDROID_VR")
+        .expect("expected valid muxed MP4 parse");
+    assert!(parsed.url.contains("itag=22"), "expected highest muxed MP4 720p itag=22, got {}", parsed.url);
+    assert_eq!(parsed.quality, "720p");
+    assert_eq!(parsed.duration_ms, "213000");
+    assert_eq!(parsed.source, "ANDROID_VR");
+
+    let ws = tmp_dir("v050_ws");
+    let bin = env!("CARGO_BIN_EXE_kortube");
+    let (mut child, addr) = spawn_kortube_ui(bin, &ws);
+
+    let missing_v = http_req(&addr, "GET /api/yt/stream HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(missing_v.contains("400 Bad Request"), "expected 400 when v= missing: {missing_v}");
+
+    let stream_res = http_req(&addr, "GET /api/yt/stream?v=dQw4w9WgXcQ HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(
+        stream_res.contains("200 OK") && (stream_res.contains("\"ok\":false") || stream_res.contains("\"ok\":true")),
+        "expected clean JSON envelope from /api/yt/stream: {stream_res}"
+    );
+
+    let _ = http_req(&addr, "GET /shutdown HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&ws);
+}

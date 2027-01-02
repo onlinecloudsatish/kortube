@@ -615,6 +615,9 @@ def test_apk_mobile_live(repo_dir: str, sample_mp4_src: str) -> None:
             and b"view-music" in apk_html
             and b"vinyl-overlay" in apk_html
             and b"w-lyrics-card" in apk_html
+            and b"playNativeStream" in apk_html
+            and b"/api/yt/stream" in apk_html
+            and b"__ktOnNativeState" in apk_html
         )
     ma_src = open(os.path.join(repo_dir, "android", "src", "dev", "korus", "kortube", "MainActivity.java"), encoding="utf-8").read()
     for sym in [
@@ -627,17 +630,24 @@ def test_apk_mobile_live(repo_dir: str, sample_mp4_src: str) -> None:
         "dispatchTouchEvent",
         "__ktOnPinch",
         "hasSapisidSession",
+        "playNativeStream",
+        "setNativeBounds",
+        "NativePlayerView",
     ]:
-        assert sym in ma_src, f"MainActivity.java missing required v0.4.0 native bridge feature: {sym}"
+        assert sym in ma_src, f"MainActivity.java missing required v0.5.0 native bridge feature: {sym}"
+    npv_src = open(os.path.join(repo_dir, "android", "src", "dev", "korus", "kortube", "NativePlayerView.java"), encoding="utf-8").read()
+    for sym in ["ScaleGestureDetector", "TextureView", "nativeKorNextPinchMode", "nativeKorClampPct"]:
+        assert sym in npv_src, f"NativePlayerView.java missing required symbol: {sym}"
+    assert os.path.exists(os.path.join(repo_dir, "app", "kortube_native.kor")), "Missing Korus AOT module app/kortube_native.kor"
     badging = subprocess.check_output(
         ["/opt/android-sdk/build-tools/35.0.0/aapt2", "dump", "badging", apk_path], text=True
     )
     assert "package: name='dev.korus.kortube'" in badging
-    assert "versionCode='4'" in badging and "versionName='0.4.0'" in badging, f"Expected v0.4.0 in badging:\n{badging}"
+    assert "versionCode='5'" in badging and "versionName='0.5.0'" in badging, f"Expected v0.5.0 in badging:\n{badging}"
     assert "launchable-activity: name='dev.korus.kortube.MainActivity'" in badging, f"Missing launchable-activity in badging:\n{badging}"
     assert "leanback-launchable-activity: name='dev.korus.kortube.MainActivity'" in badging, f"Missing TV Leanback launcher in badging:\n{badging}"
     assert "android.permission.READ_MEDIA_VIDEO" in badging
-    print("[APK 1] APK v0.4.0 multi-ABI Rust .so libs, keep-screen-on, notch cutout, native pinch & Google Sign-In verified")
+    print("[APK 1] APK v0.5.0 multi-ABI Korus+Rust .so libs, NativePlayerView, keep-screen-on, notch cutout, native pinch & Google Sign-In verified")
 
     classes_dir = os.path.join(repo_dir, "android", "build", "classes")
     jtmp = tempfile.mkdtemp(prefix="kt-apk-live-")
@@ -788,7 +798,9 @@ public class ApkLiveHarness {
                 page.wait_for_selector("#view-music", state="visible", timeout=5000)
                 page.wait_for_selector("#grid-music-qp .v-card", timeout=20000)
                 assert page.evaluate("() => document.documentElement.scrollWidth <= document.documentElement.clientWidth")
-                print("[APK 4] Mobile auto Mini-Player while searching, drawer, Native APK badge, Music Hub, and WAL verified")
+                yt_st = json.loads(urllib.request.urlopen(f"http://localhost:{port1}/api/yt/stream?v=dQw4w9WgXcQ", timeout=10).read().decode())
+                assert "ok" in yt_st, f"Expected valid /api/yt/stream envelope from KorTubeEngine: {yt_st}"
+                print("[APK 4] Mobile auto Mini-Player while searching, drawer, Native APK badge, Music Hub, /api/yt/stream, and WAL verified")
 
                 # YouTube Watch + Comment on Mobile APK UI
                 page.click("#mb-home")

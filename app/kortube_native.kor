@@ -1,0 +1,40 @@
+fn kt_clamp_pct(v: Int) -> Int {
+    if v < 5 { 5 } else { if v > 100 { 100 } else { v } }
+}
+
+fn kt_next_pinch_mode(cur_fs: Int, cur_zoom: Int, scale_pct: Int) -> Int {
+    if scale_pct >= 114 {
+        if cur_fs == 0 { 1 } else { 2 }
+    } else {
+        if scale_pct <= 86 {
+            if cur_zoom != 0 { 1 } else { 0 }
+        } else {
+            if cur_zoom != 0 { 2 } else { cur_fs }
+        }
+    }
+}
+
+fn kt_scrub_delta_sec(dx_px: Int) -> Int {
+    let raw = dx_px / 5
+    if raw > 120 { 120 } else { if raw < -120 { -120 } else { raw } }
+}
+
+fn kt_is_valid_yt_cookie(cookie: Str) -> Int {
+    let has_sap = contains(cookie, "SAPISID=") || contains(cookie, "__Secure-3PAPISID=") || contains(cookie, "__Secure-1PAPISID=")
+    let has_sid = contains(cookie, "SID=") || contains(cookie, "__Secure-3PSID=")
+    if has_sap && has_sid { 1 } else { 0 }
+}
+
+fn kt_stream_score(height: Int, is_mp4: Int, has_audio: Int) -> Int {
+    let base = if height >= 1080 { 1000 } else { if height >= 720 { 800 } else { if height >= 480 { 500 } else { 300 } } }
+    let container_bonus = if is_mp4 != 0 { 200 } else { 0 }
+    let mux_bonus = if has_audio != 0 { 500 } else { 0 }
+    base + container_bonus + mux_bonus
+}
+
+fn main() -> Int {
+    let a = kt_clamp_pct(85)
+    let b = kt_next_pinch_mode(0, 0, 125)
+    let c = kt_stream_score(720, 1, 1)
+    if a == 85 && b == 1 && c == 1500 { 0 } else { 1 }
+}
